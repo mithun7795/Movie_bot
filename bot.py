@@ -1,8 +1,10 @@
+
 import os
 import re
 import secrets
 import hashlib
 import logging
+import threading
 import requests
 import telebot
 
@@ -34,10 +36,52 @@ if not BOT_TOKEN:
 if not SUPABASE_URL or not SUPABASE_KEY:
     raise RuntimeError("Supabase URL or Secret Key is missing")
 
+# Avoid duplicate /rest/v1 in URL
+if SUPABASE_URL.endswith("/rest/v1"):
+    SUPABASE_URL = SUPABASE_URL[:-8]
+
 bot = telebot.TeleBot(BOT_TOKEN, threaded=False)
 app = Flask(__name__)
 
 logging.basicConfig(level=logging.INFO)
+
+# ---------------- AUTO DELETE ----------------
+
+DELETE_AFTER_SECONDS = 600
+
+
+def delete_message_later(chat_id, message_id):
+    def delete_message():
+        try:
+            bot.delete_message(chat_id, message_id)
+            logging.info("Auto-deleted message: %s", message_id)
+        except Exception as error:
+            logging.error("Auto-delete failed: %s", error)
+
+    timer = threading.Timer(DELETE_AFTER_SECONDS, delete_message)
+    timer.daemon = True
+    timer.start()
+
+
+def send_group_message(chat_id, text, **kwargs):
+    sent = bot.send_message(chat_id, text, **kwargs)
+    delete_message_later(sent.chat.id, sent.message_id)
+    return sent
+
+
+# Use this if a movie file is sent into a group.
+def send_group_file(chat_id, file_id, file_type, reply_markup=None):
+    if file_type == "video":
+        sent = bot.send_video(chat_id, file_id, reply_markup=reply_markup)
+    elif file_type == "audio":
+        sent = bot.send_audio(chat_id, file_id, reply_markup=reply_markup)
+    elif file_type == "animation":
+        sent = bot.send_animation(chat_id, file_id, reply_markup=reply_markup)
+    else:
+        sent = bot.send_document(chat_id, file_id, reply_markup=reply_markup)
+
+    delete_message_later(sent.chat.id, sent.message_id)
+    return sent
 
 
 # ---------------- SUPABASE ----------------
@@ -50,7 +94,6 @@ SUPABASE_HEADERS = {
 }
 
 # Legacy service_role keys are JWTs.
-# New sb_secret keys must be sent using apikey only.
 if not SUPABASE_KEY.startswith("sb_secret_"):
     SUPABASE_HEADERS["Authorization"] = f"Bearer {SUPABASE_KEY}"
 
@@ -92,7 +135,7 @@ def search_movies(query):
                 "select": "movie_key,title,file_id,file_type",
                 "title": f"ilike.*{query}*",
                 "order": "created_at.desc",
-                "limit": 20
+                "limit": 100
             },
             timeout=20
         )
@@ -213,22 +256,29 @@ def group_movie_search(message):
     movies = search_movies(query)
 
     if movies is None:
-        bot.reply_to(
-            message,
+        send_group_message(
+            message.chat.id,
             "Search error. ಸ್ವಲ್ಪ ಸಮಯದ ನಂತರ ಪ್ರಯತ್ನಿಸಿ."
         )
         return
 
     if not movies:
-        bot.reply_to(
-            message,
+        send_group_message(
+            message.chat.id,
             "❌ Movie ಸಿಗಲಿಲ್ಲ. ಬೇರೆ ಹೆಸರಿನಲ್ಲಿ ಹುಡುಕಿ."
         )
         return
 
     keyboard = make_movie_keyboard(movies)
 
-    bot.send_message(
+    if not keyboard.keyboard:
+        send_group_message(
+            message.chat.id,
+            "❌ Movie ಸಿಗಲಿಲ್ಲ."
+        )
+        return
+
+    send_group_message(
         message.chat.id,
         f"🎬 {len(movies)} Movie result(s) ಸಿಕ್ಕಿವೆ.\n"
         "ನಿಮಗೆ ಬೇಕಾದ Movie ಬಟನ್ ಒತ್ತಿ.",
@@ -238,7 +288,6 @@ def group_movie_search(message):
 
 
 # ---------------- PRIVATE CHAT ----------------
-
 
 def send_movie(chat_id, movie_key):
 
@@ -274,88 +323,41 @@ def send_movie(chat_id, movie_key):
 
     try:
         if file_type == "video":
-            bot.send_video(
+            sent = bot.send_video(
                 chat_id,
                 file_id,
                 reply_markup=keyboard
             )
 
         elif file_type == "audio":
-            bot.send_audio(
+            sent = bot.send_audio(
                 chat_id,
                 file_id,
                 reply_markup=keyboard
             )
 
         elif file_type == "animation":
-            bot.send_animation(
+            sent = bot.send_animation(
                 chat_id,
                 file_id,
                 reply_markup=keyboard
             )
 
         else:
-            bot.send_document(
+            sent = bot.send_document(
                 chat_id,
                 file_id,
                 reply_markup=keyboard
             )
+
+        # Private movie file auto-deletes after 10 minutes
+        delete_message_later(sent.chat.id, sent.message_id)
 
     except Exception as error:
         logging.error("File sending failed: %s", error)
         bot.send_message(
             chat_id,
             "ಫೈಲ್ ಕಳುಹಿಸಲು ಆಗಲಿಲ್ಲ. ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ."
-        )
-
-
-    movie = get_movie(movie_key)
-
-    if not movie:
-        bot.send_message(
-            chat_id,
-            "❌ Movie ಸಿಗಲಿಲ್ಲ. ಮತ್ತೆ Groupನಲ್ಲಿ ಹುಡುಕಿ."
-        )
-        return
-
-    file_id = movie["file_id"]
-    file_type = movie["file_type"]
-    title = movie["title"][:900]
-
-    try:
-        if file_type == "video":
-            bot.send_video(
-                chat_id,
-                file_id,
-                caption=title
-            )
-
-        elif file_type == "audio":
-            bot.send_audio(
-                chat_id,
-                file_id,
-                caption=title
-            )
-
-        elif file_type == "animation":
-            bot.send_animation(
-                chat_id,
-                file_id,
-                caption=title
-            )
-
-        else:
-            bot.send_document(
-                chat_id,
-                file_id,
-                caption=title
-            )
-
-    except Exception as error:
-        logging.error("File sending failed: %s", error)
-        bot.send_message(
-            chat_id,
-            "ಫೈಲ್ ಕಳುಹಿಸಲು ಆಗಲಿಲ್ಲ. ದಯವಿಟ್ಟು ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ."
         )
 
 
@@ -394,6 +396,7 @@ def home():
 WEBHOOK_SECRET = hashlib.sha256(
     BOT_TOKEN.encode()
 ).hexdigest()[:40]
+
 
 @app.route(
     f"/telegram/{WEBHOOK_SECRET}",
