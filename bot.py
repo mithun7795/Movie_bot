@@ -47,7 +47,7 @@ logging.basicConfig(level=logging.INFO)
 
 # ---------------- AUTO DELETE ----------------
 
-DELETE_AFTER_SECONDS = 60
+DELETE_AFTER_SECONDS = 300
 
 
 def delete_message_later(chat_id, message_id):
