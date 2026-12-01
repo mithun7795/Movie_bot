@@ -13,16 +13,18 @@ from telebot.types import InlineKeyboardMarkup, InlineKeyboardButton
 # ---------------- SETTINGS ----------------
 
 BOT_TOKEN = os.getenv("BOT_TOKEN")
-BOT_USERNAME = os.getenv("BOT_USERNAME", "Search_48hours_bot").lstrip("@")
+BOT_USERNAME = os.getenv(
+    "BOT_USERNAME", "Search_48hours_bot"
+).lstrip("@")
 
 SUPABASE_URL = os.getenv("SUPABASE_URL", "").rstrip("/")
 SUPABASE_KEY = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "")
 
-# Supports one or multiple channel IDs
 raw_channels = (
     os.getenv("CHANNEL_IDS", "") + "," +
     os.getenv("CHANNEL_ID", "")
 )
+
 CHANNEL_IDS = {
     item.strip()
     for item in re.split(r"[,;\s]+", raw_channels)
@@ -40,7 +42,6 @@ app = Flask(__name__)
 
 logging.basicConfig(level=logging.INFO)
 
-
 # ---------------- SUPABASE ----------------
 
 SUPABASE_TABLE = f"{SUPABASE_URL}/rest/v1/movies"
@@ -50,8 +51,6 @@ SUPABASE_HEADERS = {
     "Content-Type": "application/json"
 }
 
-# Legacy service_role keys are JWTs.
-# New sb_secret keys must be sent using apikey only.
 if not SUPABASE_KEY.startswith("sb_secret_"):
     SUPABASE_HEADERS["Authorization"] = f"Bearer {SUPABASE_KEY}"
 
@@ -74,6 +73,7 @@ def save_movie(title, file_id, file_type):
             timeout=20
         )
         response.raise_for_status()
+
         logging.info("Movie saved: %s", title)
         return True
 
@@ -93,10 +93,11 @@ def search_movies(query):
                 "select": "movie_key,title,file_id,file_type",
                 "title": f"ilike.*{query}*",
                 "order": "created_at.desc",
-                "limit": 20
+                "limit": 100
             },
             timeout=20
         )
+
         response.raise_for_status()
         return response.json()
 
@@ -117,8 +118,10 @@ def get_movie(movie_key):
             },
             timeout=20
         )
+
         response.raise_for_status()
         results = response.json()
+
         return results[0] if results else None
 
     except Exception as error:
@@ -172,6 +175,7 @@ def receive_channel_movie(message):
 # ---------------- GROUP SEARCH ----------------
 
 def make_movie_keyboard(movies):
+
     keyboard = InlineKeyboardMarkup()
 
     for movie in movies:
@@ -229,6 +233,9 @@ def group_movie_search(message):
 
     keyboard = make_movie_keyboard(movies)
 
+    if not keyboard.keyboard:
+        return
+
     bot.send_message(
         message.chat.id,
         f"🎬 {len(movies)} Movie result(s) ಸಿಕ್ಕಿವೆ.\n"
@@ -253,44 +260,65 @@ def send_movie(chat_id, movie_key):
 
     file_id = movie["file_id"]
     file_type = movie["file_type"]
-    title = movie["title"][:900]
+
+    # Three Private Channel Buttons
+    keyboard = InlineKeyboardMarkup(row_width=1)
+
+    keyboard.add(
+        InlineKeyboardButton(
+            "📢 Private Channel 1",
+            url="https://t.me/+95rFGvWeWeUxYzU9"
+        ),
+        InlineKeyboardButton(
+            "📢 Private Channel 2",
+            url="https://t.me/+d07mN9MUE_04OGQ1"
+        ),
+        InlineKeyboardButton(
+            "📢 Private Channel 3",
+            url="https://t.me/+Ed-2z4Hs8thmMDll"
+        )
+    )
 
     try:
+
         if file_type == "video":
             bot.send_video(
                 chat_id,
                 file_id,
-                caption=title
+                reply_markup=keyboard
             )
 
         elif file_type == "audio":
             bot.send_audio(
                 chat_id,
                 file_id,
-                caption=title
+                reply_markup=keyboard
             )
 
         elif file_type == "animation":
             bot.send_animation(
                 chat_id,
                 file_id,
-                caption=title
+                reply_markup=keyboard
             )
 
         else:
             bot.send_document(
                 chat_id,
                 file_id,
-                caption=title
+                reply_markup=keyboard
             )
 
     except Exception as error:
         logging.error("File sending failed: %s", error)
+
         bot.send_message(
             chat_id,
             "ಫೈಲ್ ಕಳುಹಿಸಲು ಆಗಲಿಲ್ಲ. ದಯವಿಟ್ಟು ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ."
         )
 
+
+# ---------------- START COMMAND ----------------
 
 @bot.message_handler(commands=["start"])
 def start_command(message):
@@ -298,6 +326,7 @@ def start_command(message):
     parts = message.text.split(maxsplit=1)
 
     if len(parts) > 1 and parts[1].startswith("m_"):
+
         movie_key = parts[1][2:]
 
         bot.send_message(
@@ -308,6 +337,7 @@ def start_command(message):
         send_movie(message.chat.id, movie_key)
 
     else:
+
         bot.send_message(
             message.chat.id,
             "ನಮಸ್ಕಾರ! 👋\n\n"
@@ -328,6 +358,7 @@ WEBHOOK_SECRET = hashlib.sha256(
     BOT_TOKEN.encode()
 ).hexdigest()[:40]
 
+
 @app.route(
     f"/telegram/{WEBHOOK_SECRET}",
     methods=["POST"]
@@ -345,7 +376,9 @@ def telegram_webhook():
         update = telebot.types.Update.de_json(
             request.get_data().decode("utf-8")
         )
+
         bot.process_new_updates([update])
+
         return "OK", 200
 
     except Exception as error:
@@ -353,10 +386,14 @@ def telegram_webhook():
         return "Error", 500
 
 
-# Register webhook when Render starts the service
-RENDER_URL = os.getenv("RENDER_EXTERNAL_URL", "").rstrip("/")
+# Register webhook when Render starts
+
+RENDER_URL = os.getenv(
+    "RENDER_EXTERNAL_URL", ""
+).rstrip("/")
 
 if RENDER_URL:
+
     try:
         bot.set_webhook(
             url=f"{RENDER_URL}/telegram/{WEBHOOK_SECRET}",
@@ -367,6 +404,7 @@ if RENDER_URL:
                 "callback_query"
             ]
         )
+
         logging.info("Telegram webhook registered")
 
     except Exception as error:
