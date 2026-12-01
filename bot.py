@@ -259,12 +259,12 @@ def movie_callback(call):
 
         if movie["type"] == "document":
             bot.send_document(
-                call.message.chat.id,
+                call.from_user.id,
                 movie["file_id"]
             )
         else:
             bot.send_video(
-                call.message.chat.id,
+                call.from_user.id,
                 movie["file_id"]
             )
 
