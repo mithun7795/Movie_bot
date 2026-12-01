@@ -6,7 +6,7 @@ TOKEN = os.environ["BOT_TOKEN"]
 CHANNEL_ID = int(os.environ["CHANNEL_ID"])
 RENDER_URL = os.environ["RENDER_EXTERNAL_URL"]
 
-bot = telebot.TeleBot(TOKEN)
+bot = telebot.TeleBot(TOKEN, threaded=False)
 app = Flask(__name__)
 movies = []
 
