@@ -41,3 +41,11 @@ def webhook():
     return "OK", 200
 
 bot.set_webhook(RENDER_URL + "/webhook")
+@bot.message_handler(func=lambda m: m.chat.type in ["group", "supergroup"] and bool(m.text) and not m.text.startswith("/"))
+def group_search(message):
+    query = message.text.strip().lower()
+    for msg_id, title in reversed(movies):
+        if query in title.lower():
+            bot.copy_message(message.chat.id, CHANNEL_ID, msg_id)
+            return
+    bot.reply_to(message, "Movie ಸಿಗಲಿಲ್ಲ 😔")
