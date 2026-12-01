@@ -1,299 +1,373 @@
 
 import os
+import re
 import secrets
+import hashlib
+import logging
+import requests
 import telebot
+
 from flask import Flask, request
 from telebot.types import InlineKeyboardMarkup, InlineKeyboardButton
 
-TOKEN = os.environ["BOT_TOKEN"]
-CHANNEL_ID = int(os.environ["CHANNEL_ID"])
-RENDER_URL = os.environ["RENDER_EXTERNAL_URL"].rstrip("/")
+# ---------------- SETTINGS ----------------
 
-BOT_USERNAME = "Search_48hours_bot"
-PAGE_SIZE = 5
+BOT_TOKEN = os.getenv("BOT_TOKEN")
+BOT_USERNAME = os.getenv("BOT_USERNAME", "Search_48hours_bot").lstrip("@")
 
-bot = telebot.TeleBot(TOKEN, threaded=False)
+SUPABASE_URL = os.getenv("SUPABASE_URL", "").rstrip("/")
+SUPABASE_KEY = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "")
+
+# Supports one or multiple channel IDs
+raw_channels = (
+    os.getenv("CHANNEL_IDS", "") + "," +
+    os.getenv("CHANNEL_ID", "")
+)
+CHANNEL_IDS = {
+    item.strip()
+    for item in re.split(r"[,;\s]+", raw_channels)
+    if item.strip()
+}
+
+if not BOT_TOKEN:
+    raise RuntimeError("BOT_TOKEN is missing")
+
+if not SUPABASE_URL or not SUPABASE_KEY:
+    raise RuntimeError("Supabase URL or Secret Key is missing")
+
+bot = telebot.TeleBot(BOT_TOKEN)
 app = Flask(__name__)
 
-movies = {}
-search_sessions = {}
+logging.basicConfig(level=logging.INFO)
 
 
-def get_movie_info(message):
-    title = message.caption or message.text or ""
-    file_id = None
-    file_type = None
-    filename = ""
+# ---------------- SUPABASE ----------------
 
-    if message.document:
-        file_id = message.document.file_id
-        file_type = "document"
-        filename = message.document.file_name or ""
+SUPABASE_TABLE = f"{SUPABASE_URL}/rest/v1/movies"
 
-    elif message.video:
-        file_id = message.video.file_id
-        file_type = "video"
-        filename = message.video.file_name or ""
+SUPABASE_HEADERS = {
+    "apikey": SUPABASE_KEY,
+    "Content-Type": "application/json"
+}
 
-    title = (title + " " + filename).strip()
-
-    return title or "Movie", file_id, file_type
+# Legacy service_role keys are JWTs.
+# New sb_secret keys must be sent using apikey only.
+if not SUPABASE_KEY.startswith("sb_secret_"):
+    SUPABASE_HEADERS["Authorization"] = f"Bearer {SUPABASE_KEY}"
 
 
-def save_movie(message):
-    title, file_id, file_type = get_movie_info(message)
-
-    if not file_id:
-        return False
-
-    for movie in movies.values():
-        if movie["file_id"] == file_id:
-            return True
-
+def save_movie(title, file_id, file_type):
     movie_key = secrets.token_hex(5)
 
-    movies[movie_key] = {
-        "title": title,
+    data = {
+        "movie_key": movie_key,
+        "title": title[:500],
         "file_id": file_id,
-        "type": file_type
+        "file_type": file_type
     }
 
-    return True
-
-
-def send_movie(chat_id, movie_key):
-    movie = movies.get(movie_key)
-
-    if not movie:
-        bot.send_message(
-            chat_id,
-            "Movie ಸಿಗಲಿಲ್ಲ. Please search again."
+    try:
+        response = requests.post(
+            SUPABASE_TABLE,
+            headers=SUPABASE_HEADERS,
+            json=data,
+            timeout=20
         )
-        return
+        response.raise_for_status()
+        logging.info("Movie saved: %s", title)
+        return True
 
-    if movie["type"] == "document":
-        bot.send_document(
-            chat_id,
-            movie["file_id"]
+    except Exception as error:
+        logging.error("Supabase save failed: %s", error)
+        return False
+
+
+def search_movies(query):
+    query = query.strip().replace("*", "").replace("%", "")
+
+    try:
+        response = requests.get(
+            SUPABASE_TABLE,
+            headers=SUPABASE_HEADERS,
+            params={
+                "select": "movie_key,title,file_id,file_type",
+                "title": f"ilike.*{query}*",
+                "order": "created_at.desc",
+                "limit": 20
+            },
+            timeout=20
         )
-    else:
-        bot.send_video(
-            chat_id,
-            movie["file_id"]
+        response.raise_for_status()
+        return response.json()
+
+    except Exception as error:
+        logging.error("Movie search failed: %s", error)
+        return None
+
+
+def get_movie(movie_key):
+    try:
+        response = requests.get(
+            SUPABASE_TABLE,
+            headers=SUPABASE_HEADERS,
+            params={
+                "select": "movie_key,title,file_id,file_type",
+                "movie_key": f"eq.{movie_key}",
+                "limit": 1
+            },
+            timeout=20
         )
+        response.raise_for_status()
+        results = response.json()
+        return results[0] if results else None
+
+    except Exception as error:
+        logging.error("Movie fetch failed: %s", error)
+        return None
 
 
-@bot.message_handler(commands=["start"])
-def start(message):
-    parts = message.text.split(maxsplit=1)
-
-    if len(parts) > 1:
-        payload = parts[1].strip()
-
-        if payload.startswith("m_"):
-            movie_key = payload[2:]
-            send_movie(message.chat.id, movie_key)
-            return
-
-    bot.reply_to(
-        message,
-        "ನಮಸ್ಕಾರ! 🎬 Movie Bot ಸ್ವಾಗತ!\n\n"
-        "ಗ್ರೂಪ್‌ನಲ್ಲಿ Movie ಆಯ್ಕೆಮಾಡಿ.\n"
-        "ಅಥವಾ Movie ಹೆಸರು ಹುಡುಕಿ.\n\n"
-        "Welcome to Movie Bot!"
-    )
-
+# ---------------- CHANNEL FILES ----------------
 
 @bot.channel_post_handler(
-    content_types=["document", "video"]
+    content_types=["video", "document", "audio", "animation"]
 )
-def channel_movie(message):
-    if message.chat.id == CHANNEL_ID:
-        save_movie(message)
+def receive_channel_movie(message):
+
+    channel_id = str(message.chat.id)
+
+    if CHANNEL_IDS and channel_id not in CHANNEL_IDS:
+        return
+
+    file_id = None
+    file_type = None
+    file_name = None
+
+    if message.video:
+        file_id = message.video.file_id
+        file_type = "video"
+
+    elif message.document:
+        file_id = message.document.file_id
+        file_type = "document"
+        file_name = message.document.file_name
+
+    elif message.audio:
+        file_id = message.audio.file_id
+        file_type = "audio"
+        file_name = message.audio.file_name
+
+    elif message.animation:
+        file_id = message.animation.file_id
+        file_type = "animation"
+
+    if not file_id:
+        return
+
+    title = message.caption or file_name or "Movie"
+
+    if save_movie(title, file_id, file_type):
+        logging.info("Channel movie indexed: %s", title)
 
 
-@bot.message_handler(
-    content_types=["document", "video"],
-    func=lambda m: m.chat.type == "private"
-)
-def import_movie(message):
-    if save_movie(message):
-        bot.reply_to(
-            message,
-            "Movie Saved Successfully! ✅"
-        )
+# ---------------- GROUP SEARCH ----------------
 
+def make_movie_keyboard(movies):
+    keyboard = InlineKeyboardMarkup()
 
-def make_keyboard(token, page):
-    results = search_sessions[token]
-    total_pages = (len(results) + PAGE_SIZE - 1) // PAGE_SIZE
+    for movie in movies:
+        title = movie.get("title", "Movie")
+        movie_key = movie.get("movie_key")
 
-    start_index = page * PAGE_SIZE
-    end_index = start_index + PAGE_SIZE
-
-    keyboard = InlineKeyboardMarkup(row_width=1)
-
-    for movie_key in results[start_index:end_index]:
-        movie = movies.get(movie_key)
-
-        if not movie:
+        if not movie_key:
             continue
 
-        name = movie["title"]
-
-        if len(name) > 50:
-            name = name[:47] + "..."
-
-        movie_url = (
+        url = (
             f"https://t.me/{BOT_USERNAME}"
             f"?start=m_{movie_key}"
         )
 
         keyboard.add(
             InlineKeyboardButton(
-                text=f"🎬 {name}",
-                url=movie_url
+                text=f"🎬 {title[:55]}",
+                url=url
             )
         )
-
-    navigation = []
-
-    if page > 0:
-        navigation.append(
-            InlineKeyboardButton(
-                "⬅️ Previous",
-                callback_data=f"page:{token}:{page - 1}"
-            )
-        )
-
-    if page < total_pages - 1:
-        navigation.append(
-            InlineKeyboardButton(
-                "Next ➡️",
-                callback_data=f"page:{token}:{page + 1}"
-            )
-        )
-
-    if navigation:
-        keyboard.row(*navigation)
 
     return keyboard
 
 
-def search_movie(chat_id, query):
-    query = query.strip().lower()
+@bot.message_handler(
+    func=lambda message: (
+        message.chat.type in ["group", "supergroup"]
+        and bool(message.text)
+        and not message.text.startswith("/")
+    ),
+    content_types=["text"]
+)
+def group_movie_search(message):
+
+    query = message.text.strip()
 
     if not query:
         return
 
-    results = [
-        key for key, movie in movies.items()
-        if query in movie["title"].lower()
-    ]
+    movies = search_movies(query)
 
-    if not results:
-        bot.send_message(
-            chat_id,
-            "Movie ಸಿಗಲಿಲ್ಲ 😔\nMovie Not Found."
+    if movies is None:
+        bot.reply_to(
+            message,
+            "Search error. ಸ್ವಲ್ಪ ಸಮಯದ ನಂತರ ಪ್ರಯತ್ನಿಸಿ."
         )
         return
 
-    token = secrets.token_hex(3)
-    search_sessions[token] = results
+    if not movies:
+        bot.reply_to(
+            message,
+            "❌ Movie ಸಿಗಲಿಲ್ಲ. ಬೇರೆ ಹೆಸರಿನಲ್ಲಿ ಹುಡುಕಿ."
+        )
+        return
 
-    total_pages = (len(results) + PAGE_SIZE - 1) // PAGE_SIZE
-
-    text = (
-        f"🎬 Search Results: {query}\n"
-        f"Total Movies: {len(results)}\n"
-        f"Page: 1/{total_pages}\n\n"
-        "Movie Button ಕ್ಲಿಕ್ ಮಾಡಿ 👇"
-    )
+    keyboard = make_movie_keyboard(movies)
 
     bot.send_message(
-        chat_id,
-        text,
-        reply_markup=make_keyboard(token, 0)
+        message.chat.id,
+        f"🎬 {len(movies)} Movie result(s) ಸಿಕ್ಕಿವೆ.\n"
+        "ನಿಮಗೆ ಬೇಕಾದ Movie ಬಟನ್ ಒತ್ತಿ.",
+        reply_markup=keyboard,
+        disable_web_page_preview=True
     )
 
 
-@bot.message_handler(commands=["movie"])
-def movie_command(message):
-    query = message.text.replace("/movie", "", 1).strip()
-    search_movie(message.chat.id, query)
+# ---------------- PRIVATE CHAT ----------------
 
+def send_movie(chat_id, movie_key):
 
-@bot.message_handler(
-    func=lambda m:
-    m.chat.type in ["group", "supergroup"]
-    and bool(m.text)
-    and not m.text.startswith("/")
-)
-def group_search(message):
-    search_movie(message.chat.id, message.text)
+    movie = get_movie(movie_key)
 
+    if not movie:
+        bot.send_message(
+            chat_id,
+            "❌ Movie ಸಿಗಲಿಲ್ಲ. ಮತ್ತೆ Groupನಲ್ಲಿ ಹುಡುಕಿ."
+        )
+        return
 
-@bot.callback_query_handler(
-    func=lambda c: c.data and c.data.startswith("page:")
-)
-def page_callback(call):
+    file_id = movie["file_id"]
+    file_type = movie["file_type"]
+    title = movie["title"][:900]
+
     try:
-        _, token, page = call.data.split(":")
-        page = int(page)
-
-        if token not in search_sessions:
-            bot.answer_callback_query(
-                call.id,
-                "Search expired. Search again."
+        if file_type == "video":
+            bot.send_video(
+                chat_id,
+                file_id,
+                caption=title
             )
-            return
 
-        results = search_sessions[token]
-        total_pages = (len(results) + PAGE_SIZE - 1) // PAGE_SIZE
+        elif file_type == "audio":
+            bot.send_audio(
+                chat_id,
+                file_id,
+                caption=title
+            )
 
-        if page < 0 or page >= total_pages:
-            return
+        elif file_type == "animation":
+            bot.send_animation(
+                chat_id,
+                file_id,
+                caption=title
+            )
 
-        text = (
-            f"🎬 Search Results\n"
-            f"Total Movies: {len(results)}\n"
-            f"Page: {page + 1}/{total_pages}\n\n"
-            "Movie Button ಕ್ಲಿಕ್ ಮಾಡಿ 👇"
+        else:
+            bot.send_document(
+                chat_id,
+                file_id,
+                caption=title
+            )
+
+    except Exception as error:
+        logging.error("File sending failed: %s", error)
+        bot.send_message(
+            chat_id,
+            "ಫೈಲ್ ಕಳುಹಿಸಲು ಆಗಲಿಲ್ಲ. ದಯವಿಟ್ಟು ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ."
         )
 
-        bot.edit_message_text(
-            text,
-            call.message.chat.id,
-            call.message.message_id,
-            reply_markup=make_keyboard(token, page)
+
+@bot.message_handler(commands=["start"])
+def start_command(message):
+
+    parts = message.text.split(maxsplit=1)
+
+    if len(parts) > 1 and parts[1].startswith("m_"):
+        movie_key = parts[1][2:]
+
+        bot.send_message(
+            message.chat.id,
+            "🎬 ನಿಮ್ಮ Movie ಬರುತ್ತಿದೆ. ಸ್ವಲ್ಪ ಕಾಯಿರಿ..."
         )
 
-        bot.answer_callback_query(call.id)
+        send_movie(message.chat.id, movie_key)
 
-    except Exception as e:
-        print("Page error:", e)
-        bot.answer_callback_query(call.id, "Error!")
+    else:
+        bot.send_message(
+            message.chat.id,
+            "ನಮಸ್ಕಾರ! 👋\n\n"
+            "Groupನಲ್ಲಿ Movie ಹೆಸರು ಹುಡುಕಿ.\n"
+            "Movie ಬಟನ್ ಒತ್ತಿ ಇಲ್ಲಿ START ಮಾಡಿದರೆ "
+            "ಫೈಲ್ ನಿಮಗೆ Private Chatನಲ್ಲಿ ಬರುತ್ತದೆ."
+        )
 
+
+# ---------------- WEBHOOK / RENDER ----------------
 
 @app.route("/", methods=["GET"])
 def home():
-    return "Movie Bot Running!"
+    return "Movie Bot is running!", 200
 
 
-@app.route("/webhook", methods=["POST"])
-def webhook():
-    update = telebot.types.Update.de_json(
-        request.get_data().decode("utf-8")
-    )
-    bot.process_new_updates([update])
-    return "OK", 200
+WEBHOOK_SECRET = hashlib.sha256(
+    BOT_TOKEN.encode()
+).hexdigest()[:40]
 
-
-bot.set_webhook(
-    url=RENDER_URL + "/webhook",
-    allowed_updates=[
-        "message",
-        "channel_post",
-        "callback_query"
-    ]
+@app.route(
+    f"/telegram/{WEBHOOK_SECRET}",
+    methods=["POST"]
 )
+def telegram_webhook():
+
+    supplied_secret = request.headers.get(
+        "X-Telegram-Bot-Api-Secret-Token", ""
+    )
+
+    if supplied_secret != WEBHOOK_SECRET:
+        return "Unauthorized", 403
+
+    try:
+        update = telebot.types.Update.de_json(
+            request.get_data().decode("utf-8")
+        )
+        bot.process_new_updates([update])
+        return "OK", 200
+
+    except Exception as error:
+        logging.exception("Webhook error: %s", error)
+        return "Error", 500
+
+
+# Register webhook when Render starts the service
+RENDER_URL = os.getenv("RENDER_EXTERNAL_URL", "").rstrip("/")
+
+if RENDER_URL:
+    try:
+        bot.set_webhook(
+            url=f"{RENDER_URL}/telegram/{WEBHOOK_SECRET}",
+            secret_token=WEBHOOK_SECRET,
+            allowed_updates=[
+                "message",
+                "channel_post",
+                "callback_query"
+            ]
+        )
+        logging.info("Telegram webhook registered")
+
+    except Exception as error:
+        logging.error("Webhook registration failed: %s", error)
