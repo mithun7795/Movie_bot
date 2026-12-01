@@ -16,4 +16,4 @@ def search_movie(message):
 
     bot.reply_to(message, "ಹುಡುಕುತ್ತಿದ್ದೇನೆ: " + query)
 
-bot.infinity_polling()
+bot.infinity_polling() 
