@@ -126,7 +126,12 @@ def make_keyboard(token, page):
 
     if navigation:
         keyboard.row(*navigation)
-
+    keyboard.row(
+        InlineKeyboardButton(
+            "📩 Open Bot / Start",
+            url="https://t.me/Search_48hours_bot"
+        )
+    )
     return keyboard
 
 
