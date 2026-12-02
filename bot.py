@@ -233,10 +233,7 @@ def make_movie_keyboard(movies):
         if not movie_key:
             continue
 
-        url = (
-            f"https://t.me/{BOT_USERNAME}"
-            f"?start=m_{movie_key}"
-        )
+        url = f"https://t.me/{BOT_USERNAME}?start=m_{movie_key}"
 
         keyboard.add(
             InlineKeyboardButton(
@@ -378,12 +375,6 @@ def start_command(message):
 
     if len(parts) > 1 and parts[1].startswith("m_"):
         movie_key = parts[1][2:]
-
-        bot.send_message(
-            message.chat.id,
-            "🎬 ನಿಮ್ಮ Movie ಬರುತ್ತಿದೆ. ಸ್ವಲ್ಪ ಕಾಯಿರಿ..."
-        )
-
         send_movie(message.chat.id, movie_key)
 
     else:
