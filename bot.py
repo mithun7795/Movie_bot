@@ -452,11 +452,11 @@ def send_movie(chat_id, movie_key):
             url="https://t.me/+Ed-2z4Hs8thmMDll"
         ),
         InlineKeyboardButton(
-            "📢 SHARE GROUP LINK",
+            "🎬 Join movies group",
             url=(
                 "https://t.me/share/url"
                 "?url=https%3A%2F%2Ft.me%2F%2BlHDgsmPc3LkwYjFl"
-                "&text=Join%20Our%20Telegram%20Group"
+                "&text=Join%20movies%20group"
             )
         )
     )
