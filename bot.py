@@ -329,12 +329,15 @@ def get_archive_metadata(identifier):
 
 def search_archive_movies(query):
     query = query.strip()
-    if len(re.sub(r"\s+", "", query)) < 3:
+    search_words = re.findall(r"[\w-]+", query.casefold())
+    if len(re.sub(r"\s+", "", query)) < 3 or not search_words:
         return []
 
-    # Restrict the search to Internet Archive movie items.
-    safe_query = query.replace("\\", " ").replace('"', " ").strip()
-    archive_query = f'mediatype:movies AND title:"{safe_query}"'
+    # Search title terms broadly, then require every searched word in the
+    # returned title. This is less restrictive than an exact full-title phrase.
+    safe_words = [word.replace('"', "") for word in search_words[:8]]
+    title_terms = " OR ".join(f'"{word}"' for word in safe_words)
+    archive_query = f'mediatype:movies AND title:({title_terms})'
 
     try:
         response = requests.get(
@@ -343,7 +346,7 @@ def search_archive_movies(query):
                 ("q", archive_query),
                 ("fl[]", "identifier"),
                 ("fl[]", "title"),
-                ("rows", "8"),
+                ("rows", "50"),
                 ("page", "1"),
                 ("output", "json")
             ],
@@ -358,8 +361,11 @@ def search_archive_movies(query):
         for item in docs:
             identifier = item.get("identifier")
             title = item.get("title") or "Internet Archive Movie"
+            normalized_title = " ".join(re.findall(r"[\w-]+", title.casefold()))
 
             if not identifier or identifier in seen:
+                continue
+            if not all(word in normalized_title for word in search_words):
                 continue
             seen.add(identifier)
 
