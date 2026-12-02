@@ -350,11 +350,7 @@ def group_movie_search(message):
     if not keyboard.keyboard:
         send_group_reply(
             message,
-            "This movie is currently unavailable. I will update you if I find it. Please wait     
-            ಈ ಮೂವಿ ಸದ್ಯಕ್ಕೆ ಲಭ್ಯವಿಲ್ಲ. ಸಿಕ್ಕಿದರೆ ಅಪ್‌ಡೇಟ್ ಮಾಡುತ್ತೇನೆ. ದಯವಿಟ್ಟು ಕಾಯಿರಿ.
-
-
-."
+            "❌ Movie ಸಿಗಲಿಲ್ಲ."
         )
         return
 
@@ -425,8 +421,7 @@ def send_movie(chat_id, movie_key):
     if not movie:
         bot.send_message(
             chat_id,
-            "This movie is currently unavailable. I will update you if I find it. Please wait            
-            ಈ ಮೂವಿ ಸದ್ಯಕ್ಕೆ ಲಭ್ಯವಿಲ್ಲ. ಸಿಕ್ಕಿದರೆ ಅಪ್‌ಡೇಟ್ ಮಾಡುತ್ತೇನೆ. ದಯವಿಟ್ಟು ಕಾಯಿರಿ.."
+            "❌ Movie ಸಿಗಲಿಲ್ಲ. ಮತ್ತೆ Groupನಲ್ಲಿ ಹುಡುಕಿ."
         )
         return
 
