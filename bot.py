@@ -24,6 +24,7 @@ raw_channels = (
     os.getenv("CHANNEL_IDS", "") + "," +
     os.getenv("CHANNEL_ID", "")
 )
+
 CHANNEL_IDS = {
     item.strip()
     for item in re.split(r"[,;\s]+", raw_channels)
@@ -216,6 +217,15 @@ def receive_channel_movie(message):
 def make_movie_keyboard(movies):
     keyboard = InlineKeyboardMarkup()
 
+    # HOW TO OPEN MOVIE - FIRST BUTTON
+    keyboard.add(
+        InlineKeyboardButton(
+            text="▶ HOW TO OPEN MOVIE",
+            url="https://t.me/+d7zXcVyVpycyZGZl"
+        )
+    )
+
+    # Movie buttons below
     for movie in movies:
         title = movie.get("title", "Movie")
         movie_key = movie.get("movie_key")
@@ -350,7 +360,7 @@ def send_movie(chat_id, movie_key):
                 reply_markup=keyboard
             )
 
-        # Private movie file auto-deletes after 10 minutes
+        # Private movie file auto-deletes after 5 minutes
         delete_message_later(sent.chat.id, sent.message_id)
 
     except Exception as error:
