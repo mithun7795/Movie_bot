@@ -376,7 +376,8 @@ def group_movie_search(message):
     if not movies:
         send_group_reply(
             message,
-            "❌ Movie ಸಿಗಲಿಲ್ಲ. ಕನಿಷ್ಠ 3 ಅಕ್ಷರ ಟೈಪ್ ಮಾಡಿ ಅಥವಾ ಬೇರೆ ಹೆಸರಿನಲ್ಲಿ ಹುಡುಕಿ."
+            "🎬 This movie is currently unavailable. I will update you if I find it. Please wait.\n\n"
+            "🎬 ಈ ಮೂವಿ ಸದ್ಯಕ್ಕೆ ಲಭ್ಯವಿಲ್ಲ. ಸಿಕ್ಕಿದರೆ ಅಪ್‌ಡೇಟ್ ಮಾಡುತ್ತೇನೆ. ದಯವಿಟ್ಟು ಕಾಯಿರಿ."
         )
         return
 
@@ -426,7 +427,8 @@ def private_movie_search(message):
     if not movies:
         send_auto_delete_message(
             message.chat.id,
-            "❌ Movie ಸಿಗಲಿಲ್ಲ. ಕನಿಷ್ಠ 3 ಅಕ್ಷರ ಟೈಪ್ ಮಾಡಿ ಅಥವಾ ಬೇರೆ ಹೆಸರಿನಲ್ಲಿ ಹುಡುಕಿ."
+            "🎬 This movie is currently unavailable. I will update you if I find it. Please wait.\n\n"
+            "🎬 ಈ ಮೂವಿ ಸದ್ಯಕ್ಕೆ ಲಭ್ಯವಿಲ್ಲ. ಸಿಕ್ಕಿದರೆ ಅಪ್‌ಡೇಟ್ ಮಾಡುತ್ತೇನೆ. ದಯವಿಟ್ಟು ಕಾಯಿರಿ."
         )
         return
 
