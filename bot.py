@@ -1,4 +1,3 @@
-
 import os
 import re
 import secrets
@@ -134,16 +133,14 @@ def send_group_reply(message, text, **kwargs):
 
 def normalize_movie_text(text):
     text = str(text or "").casefold()
-
-    # Hyphens, underscores, dots and punctuation are treated as spaces.
     text = re.sub(r"[^\w]+", " ", text, flags=re.UNICODE)
-
     return " ".join(text.split())
 
 
 def clean_movie_name(title):
     title = str(title or "").strip()
 
+    # Remove file extension
     title = re.sub(
         r"\.(mkv|mp4|avi|mov|m4v|mpeg|mpg|webm)$",
         "",
@@ -151,7 +148,39 @@ def clean_movie_name(title):
         flags=re.IGNORECASE,
     )
 
-    return title
+    # Remove uploader prefix such as @newrockers1_
+    title = re.sub(
+        r"^@[\w.]+[_\-\s]+",
+        "",
+        title,
+        flags=re.UNICODE,
+    )
+
+    # Remove leading underscores and separators
+    title = re.sub(r"^[\W_]+", "", title, flags=re.UNICODE)
+
+    # Remove year and everything after it
+    title = re.sub(
+        r"\b(19\d{2}|20\d{2})\b.*$",
+        "",
+        title,
+        flags=re.IGNORECASE,
+    )
+
+    # Remove language and release-quality information
+    title = re.sub(
+        r"\b(kannada|telugu|tamil|hindi|malayalam|marathi|english|"
+        r"bengali|punjabi|gujarati|urdu|480p|720p|1080p|2160p|"
+        r"4k|8k|hdrip|webrip|web-dl|bluray|brrip|dvdrip|"
+        r"x264|x265|hevc|aac|h264|h265)\b.*$",
+        "",
+        title,
+        flags=re.IGNORECASE,
+    )
+
+    # Treat hyphens and underscores as spaces
+    title = re.sub(r"[_-]+", " ", title)
+    return " ".join(title.split()).strip()
 
 
 def detect_movie_language(title):
@@ -210,8 +239,6 @@ def make_movie_button_title(title):
         file_size = "Size N/A"
 
     movie_name = clean_movie_name(movie_name)
-    movie_name = re.sub(r"[_-]+", " ", movie_name)
-    movie_name = " ".join(movie_name.split())
 
     suffix = f" | {language} | {year} | {file_size}"
     available_name_length = max(1, 64 - len("🎬 ") - len(suffix))
@@ -264,7 +291,6 @@ def search_movies(query):
     offset = 0
 
     try:
-        # Read all Supabase records in pages.
         while True:
             response = HTTP.get(
                 SUPABASE_TABLE,
@@ -287,14 +313,15 @@ def search_movies(query):
             for movie in results:
                 stored_title = str(movie.get("title", ""))
 
-                # Stored title format:
-                # Movie Name | Language | Year | File Size
-                movie_name = stored_title.split(" | ", 1)[0].strip()
-                movie_name = clean_movie_name(movie_name)
+                # Extract original uploaded filename
+                original_name = stored_title.split(" | ", 1)[0].strip()
+
+                # Clean uploader prefix, language, year and quality tags
+                movie_name = clean_movie_name(original_name)
 
                 normalized_title = normalize_movie_text(movie_name)
 
-                # Exact full-name match only.
+                # Exact complete movie name match only
                 if normalized_title == search_name:
                     matched_movies.append(movie)
 
@@ -337,13 +364,10 @@ def get_movie(movie_key):
 
 
 # ---------------- LEGAL INTERNET ARCHIVE SEARCH ----------------
-# Only items with Public Domain, CC0, CC BY or CC BY-SA rights are included.
-# This does not search private Telegram channels or extract OTT streams.
 
 ARCHIVE_SEARCH_URL = "https://archive.org/advancedsearch.php"
 ARCHIVE_METADATA_URL = "https://archive.org/metadata/"
 MAX_ARCHIVE_FILE_BYTES = 48 * 1024 * 1024
-
 
 ALLOWED_LICENSE_MARKERS = (
     "publicdomain",
@@ -471,8 +495,7 @@ def archive_search_movies(query, limit=8):
 
             title = str(metadata.get("title") or doc.get("title") or identifier)
 
-            # Archive results must also match the complete movie name.
-            if normalize_movie_text(title) != search_name:
+            if normalize_movie_text(clean_movie_name(title)) != search_name:
                 continue
 
             video_file = choose_archive_video_file(archive_item.get("files", []))
@@ -554,8 +577,7 @@ def make_movie_keyboard(movies, archive_movies=None):
 
         if len(parts) == 4:
             movie_name, language, year, file_size = parts
-            movie_name = re.sub(r"[_-]+", " ", movie_name)
-            movie_name = " ".join(movie_name.split())
+            movie_name = clean_movie_name(movie_name)
 
             suffix = f" | {language} | {year} | {file_size}"
             available_name_length = max(1, 64 - len("🎬 ") - len(suffix))
@@ -672,7 +694,7 @@ def receive_channel_movie(message):
     if not file_id:
         return
 
-    # Keep the original uploaded filename.
+    # Keep original uploaded filename unchanged
     original_title = file_name or message.caption or "Movie"
 
     language = detect_movie_language(original_title)
