@@ -350,7 +350,11 @@ def group_movie_search(message):
     if not keyboard.keyboard:
         send_group_reply(
             message,
-            "❌ Movie ಸಿಗಲಿಲ್ಲ."
+            "This movie is currently unavailable. I will update you if I find it. Please wait     
+            ಈ ಮೂವಿ ಸದ್ಯಕ್ಕೆ ಲಭ್ಯವಿಲ್ಲ. ಸಿಕ್ಕಿದರೆ ಅಪ್‌ಡೇಟ್ ಮಾಡುತ್ತೇನೆ. ದಯವಿಟ್ಟು ಕಾಯಿರಿ.
+
+
+."
         )
         return
 
