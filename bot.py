@@ -131,13 +131,22 @@ def send_group_reply(message, text, **kwargs):
 
 # ---------------- MOVIE LANGUAGE / YEAR / SIZE ----------------
 
+def normalize_movie_text(text):
+    text = str(text or "").casefold()
+
+    # Treat hyphens, underscores, dots and punctuation as spaces.
+    text = re.sub(r"[^\w]+", " ", text, flags=re.UNICODE)
+
+    return " ".join(text.split())
+
+
 def detect_movie_language(title):
     text = str(title or "").casefold()
 
     languages = [
         ("Kannada", r"\bkannada\b|ಕನ್ನಡ"),
         ("Telugu", r"\btelugu\b|తెలుగు|ತೆಲುಗು"),
-        ("Tamil", r"\btamil\b|தமிழ்|ತಮಿಳು"),
+        ("Tamil", r"\btamil\b|தமிழ்|ತಮಿಳு"),
         ("Hindi", r"\bhindi\b|हिंदी|हिन्दी"),
         ("Malayalam", r"\bmalayalam\b|മലയാളം"),
         ("Marathi", r"\bmarathi\b|मराठी"),
@@ -176,13 +185,10 @@ def format_file_size(size):
 
 
 def make_movie_button_title(title):
-    parts = str(title or "Movie").split(" | ")
+    parts = str(title or "Movie").rsplit(" | ", 3)
 
-    if len(parts) >= 4:
-        movie_name = " | ".join(parts[:-3])
-        language = parts[-3]
-        year = parts[-2]
-        file_size = parts[-1]
+    if len(parts) == 4:
+        movie_name, language, year, file_size = parts
     else:
         movie_name = str(title or "Movie")
         language = detect_movie_language(movie_name)
@@ -230,17 +236,17 @@ def save_movie(title, file_id, file_type):
 
 def search_movies(query):
     query = query.strip()
-    clean_query = re.sub(r"\s+", "", query)
-    if len(clean_query) < 3:
-        logging.info("Search ignored: query too short")
-        return []
 
-    search_words = re.findall(r"\w+", query.casefold())
+    search_words = normalize_movie_text(query).split()
     if not search_words:
+        logging.info("Search ignored: query empty")
         return []
 
-    search_word = max(search_words, key=len)
     try:
+        # Search Supabase using one word, then compare all words
+        # after normalizing hyphens, underscores and spaces.
+        search_word = max(search_words, key=len)
+
         response = HTTP.get(
             SUPABASE_TABLE,
             headers=SUPABASE_HEADERS,
@@ -257,12 +263,13 @@ def search_movies(query):
         matched_movies = []
 
         for movie in results:
-            title = movie.get("title", "").casefold()
-            normalized_title = " ".join(re.findall(r"\w+", title))
-            if all(word in normalized_title for word in search_words):
+            title = normalize_movie_text(movie.get("title", ""))
+
+            if all(word in title for word in search_words):
                 matched_movies.append(movie)
 
         return matched_movies
+
     except Exception:
         logging.exception("Movie search failed")
         return None
@@ -362,10 +369,8 @@ def choose_archive_video_file(files):
 
 def archive_search_movies(query, limit=8):
     query = query.strip()
-    if len(re.sub(r"\s+", "", query)) < 3:
-        return []
+    safe_words = normalize_movie_text(query).split()
 
-    safe_words = re.findall(r"[\w]+", query.casefold())
     if not safe_words:
         return []
 
@@ -477,6 +482,7 @@ def make_movie_keyboard(movies, archive_movies=None):
         movie_key = movie.get("movie_key")
         if not movie_key:
             continue
+
         url = f"https://t.me/{BOT_USERNAME}?start=m_{movie_key}"
         keyboard.add(
             InlineKeyboardButton(
@@ -491,14 +497,14 @@ def make_movie_keyboard(movies, archive_movies=None):
         if not payload:
             logging.warning("Archive identifier too long for Telegram start payload")
             continue
+
         url = f"https://t.me/{BOT_USERNAME}?start={payload}"
-
         display_title = movie.get("display_title", movie.get("title", "Movie"))
-        parts = display_title.split(" | ")
+        parts = display_title.rsplit(" | ", 3)
 
-        if len(parts) >= 4:
-            movie_name = " | ".join(parts[:-3])
-            suffix = f" | {parts[-3]} | {parts[-2]} | {parts[-1]}"
+        if len(parts) == 4:
+            movie_name, language, year, file_size = parts
+            suffix = f" | {language} | {year} | {file_size}"
             available_name_length = max(1, 64 - len("🎬 ") - len(suffix))
             button_title = f"🎬 {movie_name[:available_name_length]}{suffix}"
         else:
@@ -590,16 +596,20 @@ def receive_channel_movie(message):
         file_id = message.video.file_id
         file_type = "video"
         file_size = message.video.file_size
+        file_name = getattr(message.video, "file_name", None)
+
     elif message.document:
         file_id = message.document.file_id
         file_type = "document"
         file_name = message.document.file_name
         file_size = message.document.file_size
+
     elif message.audio:
         file_id = message.audio.file_id
         file_type = "audio"
         file_name = message.audio.file_name
         file_size = message.audio.file_size
+
     elif message.animation:
         file_id = message.animation.file_id
         file_type = "animation"
@@ -608,15 +618,14 @@ def receive_channel_movie(message):
     if not file_id:
         return
 
-    original_title = message.caption or file_name or "Movie"
+    # Prefer the actual uploaded filename so the full filename appears on the button.
+    original_title = file_name or message.caption or "Movie"
 
     language = detect_movie_language(original_title)
     year = detect_movie_year(original_title)
     size_text = format_file_size(file_size)
 
-    title = (
-        f"{original_title} | {language} | {year} | {size_text}"
-    )
+    title = f"{original_title} | {language} | {year} | {size_text}"
 
     if save_movie(title, file_id, file_type):
         logging.info("Channel movie indexed: %s", title)
@@ -634,7 +643,7 @@ def receive_channel_movie(message):
 )
 def group_movie_search(message):
     query = message.text.strip()
-    if len(re.sub(r"\s+", "", query)) < 3:
+    if len(normalize_movie_text(query).replace(" ", "")) < 3:
         return
     try:
         send_search_results(message.chat.id, message, query, group=True)
@@ -655,7 +664,7 @@ def group_movie_search(message):
 )
 def private_movie_search(message):
     query = message.text.strip()
-    if len(re.sub(r"\s+", "", query)) < 3:
+    if len(normalize_movie_text(query).replace(" ", "")) < 3:
         return
     try:
         send_search_results(message.chat.id, message, query, group=False)
