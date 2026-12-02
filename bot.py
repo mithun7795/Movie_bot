@@ -1,3 +1,4 @@
+
 import os
 import re
 import secrets
@@ -191,8 +192,25 @@ def save_movie(title, file_id, file_type):
         return False
 
 
+# ---------------- MOVIE SEARCH ----------------
+
 def search_movies(query):
-    query = query.strip().replace("*", "").replace("%", "")
+    query = query.strip()
+
+    # ಕನಿಷ್ಠ 3 ಅಕ್ಷರ ಇರಬೇಕು
+    clean_query = re.sub(r"\s+", "", query)
+
+    if len(clean_query) < 3:
+        logging.info("Search ignored: query too short")
+        return []
+
+    search_words = re.findall(r"\w+", query.casefold())
+
+    if not search_words:
+        return []
+
+    # ಉದ್ದವಾದ ಪದವನ್ನು Supabaseನಲ್ಲಿ ಹುಡುಕು
+    search_word = max(search_words, key=len)
 
     try:
         response = requests.get(
@@ -200,7 +218,7 @@ def search_movies(query):
             headers=SUPABASE_HEADERS,
             params={
                 "select": "movie_key,title,file_id,file_type",
-                "title": f"ilike.*{query}*",
+                "title": f"ilike.*{search_word}*",
                 "order": "created_at.desc",
                 "limit": 100
             },
@@ -208,7 +226,24 @@ def search_movies(query):
         )
 
         response.raise_for_status()
-        return response.json()
+        results = response.json()
+
+        matched_movies = []
+
+        for movie in results:
+            title = movie.get("title", "").casefold()
+
+            normalized_title = " ".join(
+                re.findall(r"\w+", title)
+            )
+
+            if all(
+                word in normalized_title
+                for word in search_words
+            ):
+                matched_movies.append(movie)
+
+        return matched_movies
 
     except Exception:
         logging.exception("Movie search failed")
@@ -341,7 +376,7 @@ def group_movie_search(message):
     if not movies:
         send_group_reply(
             message,
-            "❌ Movie ಸಿಗಲಿಲ್ಲ. ಬೇರೆ ಹೆಸರಿನಲ್ಲಿ ಹುಡುಕಿ."
+            "❌ Movie ಸಿಗಲಿಲ್ಲ. ಕನಿಷ್ಠ 3 ಅಕ್ಷರ ಟೈಪ್ ಮಾಡಿ ಅಥವಾ ಬೇರೆ ಹೆಸರಿನಲ್ಲಿ ಹುಡುಕಿ."
         )
         return
 
@@ -391,7 +426,7 @@ def private_movie_search(message):
     if not movies:
         send_auto_delete_message(
             message.chat.id,
-            "❌ Movie ಸಿಗಲಿಲ್ಲ. ಬೇರೆ ಹೆಸರಿನಲ್ಲಿ ಹುಡುಕಿ."
+            "❌ Movie ಸಿಗಲಿಲ್ಲ. ಕನಿಷ್ಠ 3 ಅಕ್ಷರ ಟೈಪ್ ಮಾಡಿ ಅಥವಾ ಬೇರೆ ಹೆಸರಿನಲ್ಲಿ ಹುಡುಕಿ."
         )
         return
 
