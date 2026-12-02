@@ -310,6 +310,17 @@ def send_movie(chat_id, movie_key):
     file_id = movie["file_id"]
     file_type = movie["file_type"]
 
+    # Message shown below the movie file
+    file_caption = (
+        "👇👇👇👇👇\n\n"
+        "📢 ಫಾರ್ವರ್ಡ್ ಮಾಡಿ, ಬೇಗ ಡೌನ್‌ಲೋಡ್ ಮಾಡಿಕೊಳ್ಳಿ!\n"
+        "⏳ ಬೋಟ್‌ನಲ್ಲಿ ಕೇವಲ 5 ನಿಮಿಷ ಮಾತ್ರ ಇರುತ್ತದೆ. "
+        "ನಂತರ ಆಟೋಮೆಟಿಕ್ ಡಿಲೀಟ್ ಆಗುತ್ತದೆ.\n\n"
+        "📢 Forward it and download quickly!\n"
+        "⏳ Available in the bot for only 5 minutes. "
+        "After that, it will be automatically deleted."
+    )
+
     # Private Channel Buttons
     keyboard = InlineKeyboardMarkup(row_width=1)
 
@@ -333,6 +344,7 @@ def send_movie(chat_id, movie_key):
             sent = bot.send_video(
                 chat_id,
                 file_id,
+                caption=file_caption,
                 reply_markup=keyboard
             )
 
@@ -340,6 +352,7 @@ def send_movie(chat_id, movie_key):
             sent = bot.send_audio(
                 chat_id,
                 file_id,
+                caption=file_caption,
                 reply_markup=keyboard
             )
 
@@ -347,6 +360,7 @@ def send_movie(chat_id, movie_key):
             sent = bot.send_animation(
                 chat_id,
                 file_id,
+                caption=file_caption,
                 reply_markup=keyboard
             )
 
@@ -354,10 +368,11 @@ def send_movie(chat_id, movie_key):
             sent = bot.send_document(
                 chat_id,
                 file_id,
+                caption=file_caption,
                 reply_markup=keyboard
             )
 
-        # Private movie file auto-deletes after 5 minutes
+        # Private movie file and caption auto-delete after 5 minutes
         delete_message_later(sent.chat.id, sent.message_id)
 
     except Exception as error:
