@@ -129,20 +129,70 @@ def send_group_reply(message, text, **kwargs):
     )
 
 
-# ---------------- FILE SIZE FORMAT ----------------
+# ---------------- MOVIE LANGUAGE / YEAR / SIZE ----------------
+
+def detect_movie_language(title):
+    text = str(title or "").casefold()
+
+    languages = [
+        ("Kannada", r"\bkannada\b|ಕನ್ನಡ"),
+        ("Telugu", r"\btelugu\b|తెలుగు|ತೆಲುಗು"),
+        ("Tamil", r"\btamil\b|தமிழ்|ತಮಿಳು"),
+        ("Hindi", r"\bhindi\b|हिंदी|हिन्दी"),
+        ("Malayalam", r"\bmalayalam\b|മലയാളം"),
+        ("Marathi", r"\bmarathi\b|मराठी"),
+        ("English", r"\benglish\b|ಇಂಗ್ಲಿಷ್"),
+        ("Bengali", r"\bbengali\b|বাংলা"),
+        ("Punjabi", r"\bpunjabi\b|ਪੰਜਾਬੀ"),
+        ("Gujarati", r"\bgujarati\b|ગુજરાતી"),
+        ("Urdu", r"\burdu\b|اردو"),
+    ]
+
+    for language, pattern in languages:
+        if re.search(pattern, text, re.IGNORECASE):
+            return language
+
+    return "Unknown"
+
+
+def detect_movie_year(title):
+    match = re.search(r"\b(19\d{2}|20\d{2})\b", str(title or ""))
+    return match.group(1) if match else "Year N/A"
+
 
 def format_file_size(size):
     try:
         size = int(size)
-        if size <= 0:
-            return "Size N/A"
-
-        if size >= 1024 ** 3:
-            return f"{size / (1024 ** 3):.2f} GB"
-
-        return f"{size / (1024 ** 2):.0f} MB"
     except (TypeError, ValueError):
         return "Size N/A"
+
+    if size <= 0:
+        return "Size N/A"
+
+    if size >= 1024 ** 3:
+        return f"{size / (1024 ** 3):.1f} GB"
+
+    return f"{size / (1024 ** 2):.0f} MB"
+
+
+def make_movie_button_title(title):
+    parts = str(title or "Movie").split(" | ")
+
+    if len(parts) >= 4:
+        movie_name = " | ".join(parts[:-3])
+        language = parts[-3]
+        year = parts[-2]
+        file_size = parts[-1]
+    else:
+        movie_name = str(title or "Movie")
+        language = detect_movie_language(movie_name)
+        year = detect_movie_year(movie_name)
+        file_size = "Size N/A"
+
+    suffix = f" | {language} | {year} | {file_size}"
+    available_name_length = max(1, 64 - len("🎬 ") - len(suffix))
+
+    return f"🎬 {movie_name[:available_name_length]}{suffix}"
 
 
 # ---------------- SUPABASE ----------------
@@ -156,13 +206,12 @@ if not SUPABASE_KEY.startswith("sb_secret_"):
     SUPABASE_HEADERS["Authorization"] = f"Bearer {SUPABASE_KEY}"
 
 
-def save_movie(title, file_id, file_type, file_size):
+def save_movie(title, file_id, file_type):
     data = {
         "movie_key": secrets.token_hex(5),
         "title": title[:500],
         "file_id": file_id,
         "file_type": file_type,
-        "file_size": file_size,
     }
     try:
         response = HTTP.post(
@@ -196,7 +245,7 @@ def search_movies(query):
             SUPABASE_TABLE,
             headers=SUPABASE_HEADERS,
             params={
-                "select": "movie_key,title,file_id,file_type,file_size",
+                "select": "movie_key,title,file_id,file_type",
                 "title": f"ilike.*{search_word}*",
                 "order": "created_at.desc",
                 "limit": 100,
@@ -225,7 +274,7 @@ def get_movie(movie_key):
             SUPABASE_TABLE,
             headers=SUPABASE_HEADERS,
             params={
-                "select": "movie_key,title,file_id,file_type,file_size",
+                "select": "movie_key,title,file_id,file_type",
                 "movie_key": f"eq.{movie_key}",
                 "limit": 1,
             },
@@ -307,19 +356,8 @@ def choose_archive_video_file(files):
 
     if not candidates:
         return None
-    # Prefer MP4 and then the smallest eligible downloadable file.
     candidates.sort(key=lambda x: (not x[1].casefold().endswith(".mp4"), x[0]))
     return candidates[0][1]
-
-
-def get_archive_file_size(files, filename):
-    for item in files or []:
-        if item.get("name") == filename:
-            try:
-                return int(item.get("size", 0))
-            except (TypeError, ValueError):
-                return None
-    return None
 
 
 def archive_search_movies(query, limit=8):
@@ -331,7 +369,6 @@ def archive_search_movies(query, limit=8):
     if not safe_words:
         return []
 
-    # Use several query forms so a single strict phrase does not hide results.
     phrase = " ".join(safe_words)
     queries = [
         f'mediatype:movies AND title:"{phrase}"',
@@ -383,18 +420,29 @@ def archive_search_movies(query, limit=8):
             if not archive_is_allowed(metadata):
                 continue
 
-            files = archive_item.get("files", [])
-            video_file = choose_archive_video_file(files)
+            video_file = choose_archive_video_file(archive_item.get("files", []))
             if not video_file:
                 continue
 
-            file_size = get_archive_file_size(files, video_file)
+            file_size = 0
+            for archive_file in archive_item.get("files", []):
+                if archive_file.get("name") == video_file:
+                    try:
+                        file_size = int(archive_file.get("size", 0))
+                    except (TypeError, ValueError):
+                        file_size = 0
+                    break
+
             title = str(metadata.get("title") or doc.get("title") or identifier)
+            language = detect_movie_language(title)
+            year = detect_movie_year(title)
+            size_text = format_file_size(file_size)
+
             found.append({
                 "identifier": identifier,
                 "title": title[:80],
                 "filename": video_file,
-                "file_size": file_size,
+                "display_title": f"{title} | {language} | {year} | {size_text}",
             })
             if len(found) >= limit:
                 return found
@@ -403,7 +451,6 @@ def archive_search_movies(query, limit=8):
 
 
 def make_archive_start_payload(identifier):
-    # Telegram start payload supports up to 64 characters.
     payload = "a_" + identifier
     if len(payload) <= 64 and re.fullmatch(r"[A-Za-z0-9_-]+", payload):
         return payload
@@ -431,10 +478,9 @@ def make_movie_keyboard(movies, archive_movies=None):
         if not movie_key:
             continue
         url = f"https://t.me/{BOT_USERNAME}?start=m_{movie_key}"
-        button_text = f"{title[:40]} | {format_file_size(movie.get('file_size'))}"
         keyboard.add(
             InlineKeyboardButton(
-                text=button_text,
+                text=make_movie_button_title(title),
                 url=url,
                 style="success",
             )
@@ -446,10 +492,21 @@ def make_movie_keyboard(movies, archive_movies=None):
             logging.warning("Archive identifier too long for Telegram start payload")
             continue
         url = f"https://t.me/{BOT_USERNAME}?start={payload}"
-        button_text = f"{movie['title'][:40]} | {format_file_size(movie.get('file_size'))}"
+
+        display_title = movie.get("display_title", movie.get("title", "Movie"))
+        parts = display_title.split(" | ")
+
+        if len(parts) >= 4:
+            movie_name = " | ".join(parts[:-3])
+            suffix = f" | {parts[-3]} | {parts[-2]} | {parts[-1]}"
+            available_name_length = max(1, 64 - len("🎬 ") - len(suffix))
+            button_title = f"🎬 {movie_name[:available_name_length]}{suffix}"
+        else:
+            button_title = f"🎬 {display_title[:55]}"
+
         keyboard.add(
             InlineKeyboardButton(
-                text=button_text,
+                text=button_title,
                 url=url,
                 style="success",
             )
@@ -551,8 +608,17 @@ def receive_channel_movie(message):
     if not file_id:
         return
 
-    title = message.caption or file_name or "Movie"
-    if save_movie(title, file_id, file_type, file_size):
+    original_title = message.caption or file_name or "Movie"
+
+    language = detect_movie_language(original_title)
+    year = detect_movie_year(original_title)
+    size_text = format_file_size(file_size)
+
+    title = (
+        f"{original_title} | {language} | {year} | {size_text}"
+    )
+
+    if save_movie(title, file_id, file_type):
         logging.info("Channel movie indexed: %s", title)
 
 
@@ -671,6 +737,8 @@ def send_archive_movie(chat_id, identifier):
         f"{quote(filename, safe='')}"
     )
 
+    response = None
+
     try:
         response = HTTP.get(file_url, stream=True, timeout=(15, 90))
         response.raise_for_status()
@@ -717,10 +785,8 @@ def send_archive_movie(chat_id, identifier):
         logging.exception("Archive file send failed: %s", identifier)
         bot.send_message(chat_id, "ಫೈಲ್ ಕಳುಹಿಸಲು ಆಗಲಿಲ್ಲ. ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.")
     finally:
-        try:
+        if response is not None:
             response.close()
-        except Exception:
-            pass
 
 
 # ---------------- START COMMAND ----------------
