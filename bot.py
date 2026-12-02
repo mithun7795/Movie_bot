@@ -283,6 +283,7 @@ ARCHIVE_MAX_FILE_SIZE = 48 * 1024 * 1024
 
 ALLOWED_LICENSE_MARKERS = (
     "publicdomain",
+    "public domain",
     "creativecommons.org/publicdomain/zero",
     "creativecommons.org/licenses/by/",
     "creativecommons.org/licenses/by-sa/"
@@ -296,84 +297,111 @@ def is_allowed_archive_license(value):
 
 def search_archive_movies(query):
     query = query.strip()
-    if len(re.sub(r"\s+", "", query)) < 3:
+    query_words = re.findall(r"\w+", query.casefold())
+
+    if len("".join(query_words)) < 3 or not query_words:
         return []
 
+    # Archive.org uses Lucene syntax. Search both the full phrase and
+    # individual title words; the old parenthesized title query was too strict.
+    safe_words = [re.sub(r"[^a-zA-Z0-9_-]", "", word) for word in query_words]
+    safe_words = [word for word in safe_words if word]
+    if not safe_words:
+        return []
+
+    queries = []
+    phrase = " ".join(safe_words)
+    queries.append(f'mediatype:movies AND title:"{phrase}"')
+    queries.append(
+        "mediatype:movies AND " +
+        " AND ".join(f"title:{word}" for word in safe_words)
+    )
+
+    docs_by_identifier = {}
+
     try:
-        response = requests.get(
-            "https://archive.org/advancedsearch.php",
-            params={
-                "q": f'mediatype:movies AND title:("{query}")',
-                "fl[]": ["identifier", "title"],
-                "rows": 8,
-                "page": 1,
-                "output": "json"
-            },
-            timeout=20
-        )
-        response.raise_for_status()
-        docs = response.json().get("response", {}).get("docs", [])
+        for archive_query in queries:
+            response = requests.get(
+                "https://archive.org/advancedsearch.php",
+                params=[
+                    ("q", archive_query),
+                    ("fl[]", "identifier"),
+                    ("fl[]", "title"),
+                    ("fl[]", "licenseurl"),
+                    ("fl[]", "mediatype"),
+                    ("rows", "25"),
+                    ("output", "json")
+                ],
+                timeout=25,
+                headers={"User-Agent": "MovieBot/1.0"}
+            )
+            response.raise_for_status()
+            payload = response.json()
+
+            for doc in payload.get("response", {}).get("docs", []):
+                identifier = doc.get("identifier")
+                if identifier:
+                    docs_by_identifier[identifier] = doc
 
         found = []
-        query_words = re.findall(r"\w+", query.casefold())
 
-        for doc in docs:
-            identifier = doc.get("identifier")
+        for identifier, doc in docs_by_identifier.items():
             title = doc.get("title") or identifier
-            if not identifier:
-                continue
-
             normalized_title = " ".join(
                 re.findall(r"\w+", title.casefold())
             )
+
+            # Require all search words in the title to avoid unrelated matches.
             if not all(word in normalized_title for word in query_words):
                 continue
 
             metadata_response = requests.get(
                 f"https://archive.org/metadata/{quote(identifier, safe='')}",
-                timeout=20
+                timeout=25,
+                headers={"User-Agent": "MovieBot/1.0"}
             )
             metadata_response.raise_for_status()
             metadata = metadata_response.json()
             meta = metadata.get("metadata", {})
-            license_value = (
-                meta.get("licenseurl")
-                or meta.get("license")
-                or meta.get("rights")
-                or ""
-            )
 
-            if isinstance(license_value, list):
-                license_value = " ".join(str(x) for x in license_value)
+            license_values = [
+                doc.get("licenseurl", ""),
+                meta.get("licenseurl", ""),
+                meta.get("license", ""),
+                meta.get("rights", "")
+            ]
+            if isinstance(meta.get("rights"), list):
+                license_values.extend(meta.get("rights"))
 
-            if not is_allowed_archive_license(str(license_value)):
+            # Accept only explicit Public Domain / CC0 / CC BY / CC BY-SA labels.
+            if not any(
+                is_allowed_archive_license(str(value))
+                for value in license_values
+                if value
+            ):
                 continue
 
-            files = metadata.get("files", [])
             selected_file = None
-
-            for item in files:
+            for item in metadata.get("files", []):
                 name = item.get("name", "")
                 fmt = (item.get("format") or "").lower()
-                size_text = item.get("size", "0")
 
                 try:
-                    size = int(size_text)
+                    size = int(item.get("size", "0"))
                 except (TypeError, ValueError):
                     continue
 
                 is_video = (
-                    name.lower().endswith((".mp4", ".m4v", ".mpeg", ".mpg", ".webm"))
+                    name.lower().endswith(
+                        (".mp4", ".m4v", ".mpeg", ".mpg", ".webm")
+                    )
                     or "mpeg4" in fmt
                     or "h.264" in fmt
                     or "web video" in fmt
                 )
 
                 if is_video and 0 < size <= ARCHIVE_MAX_FILE_SIZE:
-                    selected_file = {
-                        "name": name,
-                        "size": size
-                    }
+                    selected_file = {"name": name, "size": size}
                     break
 
             if not selected_file:
@@ -385,7 +413,13 @@ def search_archive_movies(query):
                 "title": title,
                 "identifier": identifier,
                 "filename": selected_file["name"],
-                "license": str(license_value),
+                "license": next(
+                    (
+                        str(value) for value in license_values
+                        if value and is_allowed_archive_license(str(value))
+                    ),
+                    "Public Domain / Creative Commons"
+                ),
                 "creator": meta.get("creator", "Unknown"),
                 "year": meta.get("year", "")
             }
@@ -399,6 +433,14 @@ def search_archive_movies(query):
                 "file_type": "archive"
             })
 
+            if len(found) >= 8:
+                break
+
+        logging.info(
+            "Internet Archive search: query=%r results=%s",
+            query,
+            len(found)
+        )
         return found
 
     except Exception:
