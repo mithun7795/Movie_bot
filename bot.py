@@ -49,13 +49,21 @@ logging.basicConfig(level=logging.INFO)
 
 DELETE_AFTER_SECONDS = 300
 
+AUTO_DELETE_TIMERS = set()
+AUTO_DELETE_LOCK = threading.Lock()
+
 
 def delete_message_later(chat_id, message_id, notify_chat_id=None):
+    timer = None
 
     def delete_message():
         try:
             bot.delete_message(chat_id, message_id)
-            logging.info("Auto-deleted message: %s", message_id)
+            logging.info(
+                "AUTO DELETE SUCCESS: chat=%s message=%s",
+                chat_id,
+                message_id
+            )
 
             if notify_chat_id:
                 bot.send_message(
@@ -66,24 +74,51 @@ def delete_message_later(chat_id, message_id, notify_chat_id=None):
                     "after 5 minutes."
                 )
 
-        except Exception as error:
-            logging.error("Auto-delete failed: %s", error)
+        except Exception:
+            logging.exception(
+                "AUTO DELETE FAILED: chat=%s message=%s",
+                chat_id,
+                message_id
+            )
 
-    timer = threading.Timer(DELETE_AFTER_SECONDS, delete_message)
+        finally:
+            with AUTO_DELETE_LOCK:
+                AUTO_DELETE_TIMERS.discard(timer)
+
+    timer = threading.Timer(
+        DELETE_AFTER_SECONDS,
+        delete_message
+    )
     timer.daemon = True
+
+    with AUTO_DELETE_LOCK:
+        AUTO_DELETE_TIMERS.add(timer)
+
     timer.start()
 
 
-def send_group_message(chat_id, text, **kwargs):
+def send_auto_delete_message(chat_id, text, **kwargs):
     sent = bot.send_message(chat_id, text, **kwargs)
-    delete_message_later(sent.chat.id, sent.message_id)
+
+    delete_message_later(
+        sent.chat.id,
+        sent.message_id
+    )
+
     return sent
+
+
+def send_group_message(chat_id, text, **kwargs):
+    return send_auto_delete_message(
+        chat_id,
+        text,
+        **kwargs
+    )
 
 
 # ---------------- GROUP USER MENTION ----------------
 
 def get_user_mention(message):
-
     user = message.from_user
 
     if user:
@@ -103,7 +138,6 @@ def get_user_mention(message):
 
 
 def send_group_reply(message, text, **kwargs):
-
     mention = get_user_mention(message)
     full_text = f"{mention}, {text}"
 
@@ -130,7 +164,6 @@ if not SUPABASE_KEY.startswith("sb_secret_"):
 
 
 def save_movie(title, file_id, file_type):
-
     movie_key = secrets.token_hex(5)
 
     data = {
@@ -153,13 +186,12 @@ def save_movie(title, file_id, file_type):
         logging.info("Movie saved: %s", title)
         return True
 
-    except Exception as error:
-        logging.error("Supabase save failed: %s", error)
+    except Exception:
+        logging.exception("Supabase save failed")
         return False
 
 
 def search_movies(query):
-
     query = query.strip().replace("*", "").replace("%", "")
 
     try:
@@ -178,13 +210,12 @@ def search_movies(query):
         response.raise_for_status()
         return response.json()
 
-    except Exception as error:
-        logging.error("Movie search failed: %s", error)
+    except Exception:
+        logging.exception("Movie search failed")
         return None
 
 
 def get_movie(movie_key):
-
     try:
         response = requests.get(
             SUPABASE_TABLE,
@@ -202,8 +233,8 @@ def get_movie(movie_key):
 
         return results[0] if results else None
 
-    except Exception as error:
-        logging.error("Movie fetch failed: %s", error)
+    except Exception:
+        logging.exception("Movie fetch failed")
         return None
 
 
@@ -213,7 +244,6 @@ def get_movie(movie_key):
     content_types=["video", "document", "audio", "animation"]
 )
 def receive_channel_movie(message):
-
     channel_id = str(message.chat.id)
 
     if CHANNEL_IDS and channel_id not in CHANNEL_IDS:
@@ -253,7 +283,6 @@ def receive_channel_movie(message):
 # ---------------- MOVIE BUTTONS ----------------
 
 def make_movie_keyboard(movies):
-
     keyboard = InlineKeyboardMarkup()
 
     keyboard.add(
@@ -264,7 +293,6 @@ def make_movie_keyboard(movies):
     )
 
     for movie in movies:
-
         title = movie.get("title", "Movie")
         movie_key = movie.get("movie_key")
 
@@ -294,7 +322,6 @@ def make_movie_keyboard(movies):
     content_types=["text"]
 )
 def group_movie_search(message):
-
     query = message.text.strip()
 
     if not query:
@@ -345,7 +372,6 @@ def group_movie_search(message):
     content_types=["text"]
 )
 def private_movie_search(message):
-
     query = message.text.strip()
 
     if not query:
@@ -354,14 +380,14 @@ def private_movie_search(message):
     movies = search_movies(query)
 
     if movies is None:
-        bot.send_message(
+        send_auto_delete_message(
             message.chat.id,
             "Search error. ಸ್ವಲ್ಪ ಸಮಯದ ನಂತರ ಪ್ರಯತ್ನಿಸಿ."
         )
         return
 
     if not movies:
-        bot.send_message(
+        send_auto_delete_message(
             message.chat.id,
             "❌ Movie ಸಿಗಲಿಲ್ಲ. ಬೇರೆ ಹೆಸರಿನಲ್ಲಿ ಹುಡುಕಿ."
         )
@@ -370,13 +396,13 @@ def private_movie_search(message):
     keyboard = make_movie_keyboard(movies)
 
     if not keyboard.keyboard:
-        bot.send_message(
+        send_auto_delete_message(
             message.chat.id,
             "❌ Movie ಸಿಗಲಿಲ್ಲ."
         )
         return
 
-    bot.send_message(
+    send_auto_delete_message(
         message.chat.id,
         f"🎬 {len(movies)} Movie result(s) ಸಿಕ್ಕಿವೆ.\n"
         "ನಿಮಗೆ ಬೇಕಾದ Movie ಬಟನ್ ಒತ್ತಿ.",
@@ -388,7 +414,6 @@ def private_movie_search(message):
 # ---------------- PRIVATE CHAT FILE SENDING ----------------
 
 def send_movie(chat_id, movie_key):
-
     movie = get_movie(movie_key)
 
     if not movie:
@@ -429,9 +454,7 @@ def send_movie(chat_id, movie_key):
     )
 
     try:
-
         if file_type == "video":
-
             sent = bot.send_video(
                 chat_id,
                 file_id,
@@ -440,7 +463,6 @@ def send_movie(chat_id, movie_key):
             )
 
         elif file_type == "audio":
-
             sent = bot.send_audio(
                 chat_id,
                 file_id,
@@ -449,7 +471,6 @@ def send_movie(chat_id, movie_key):
             )
 
         elif file_type == "animation":
-
             sent = bot.send_animation(
                 chat_id,
                 file_id,
@@ -458,7 +479,6 @@ def send_movie(chat_id, movie_key):
             )
 
         else:
-
             sent = bot.send_document(
                 chat_id,
                 file_id,
@@ -472,9 +492,8 @@ def send_movie(chat_id, movie_key):
             notify_chat_id=chat_id
         )
 
-    except Exception as error:
-
-        logging.error("File sending failed: %s", error)
+    except Exception:
+        logging.exception("File sending failed")
 
         bot.send_message(
             chat_id,
@@ -486,16 +505,13 @@ def send_movie(chat_id, movie_key):
 
 @bot.message_handler(commands=["start"])
 def start_command(message):
-
     parts = message.text.split(maxsplit=1)
 
     if len(parts) > 1 and parts[1].startswith("m_"):
-
         movie_key = parts[1][2:]
         send_movie(message.chat.id, movie_key)
 
     else:
-
         bot.send_message(
             message.chat.id,
             "ನಮಸ್ಕಾರ! 👋\n\n"
@@ -509,7 +525,6 @@ def start_command(message):
 
 @app.route("/", methods=["GET"])
 def home():
-
     return "Movie Bot is running!", 200
 
 
@@ -523,7 +538,6 @@ WEBHOOK_SECRET = hashlib.sha256(
     methods=["POST"]
 )
 def telegram_webhook():
-
     supplied_secret = request.headers.get(
         "X-Telegram-Bot-Api-Secret-Token", ""
     )
@@ -532,7 +546,6 @@ def telegram_webhook():
         return "Unauthorized", 403
 
     try:
-
         update = telebot.types.Update.de_json(
             request.get_data().decode("utf-8")
         )
@@ -541,21 +554,17 @@ def telegram_webhook():
 
         return "OK", 200
 
-    except Exception as error:
-
-        logging.exception("Webhook error: %s", error)
-
+    except Exception:
+        logging.exception("Webhook error")
         return "Error", 500
 
 
-# Register webhook when Render starts the service
+# ---------------- REGISTER WEBHOOK ----------------
 
 RENDER_URL = os.getenv("RENDER_EXTERNAL_URL", "").rstrip("/")
 
 if RENDER_URL:
-
     try:
-
         bot.set_webhook(
             url=f"{RENDER_URL}/telegram/{WEBHOOK_SECRET}",
             secret_token=WEBHOOK_SECRET,
@@ -568,6 +577,5 @@ if RENDER_URL:
 
         logging.info("Telegram webhook registered")
 
-    except Exception as error:
-
-        logging.error("Webhook registration failed: %s", error)
+    except Exception:
+        logging.exception("Webhook registration failed")
