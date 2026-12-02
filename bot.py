@@ -258,7 +258,7 @@ def make_movie_keyboard(movies):
 
     keyboard.add(
         InlineKeyboardButton(
-            text="▶ HOW TO OPEN MOVIE",
+            text="▶ How to download movies🤔",
             url="https://t.me/+d7zXcVyVpycyZGZl"
         )
     )
