@@ -478,24 +478,6 @@ def receive_channel_movie(message):
 
 # ---------------- MOVIE BUTTONS ----------------
 
-def add_ott_buttons(keyboard, query):
-    """Add official streaming-service search links; never download OTT files."""
-    safe_query = quote(query or "", safe="")
-    keyboard.add(
-        InlineKeyboardButton(
-            text="📺 JioCinema / JioHotstar",
-            url="https://www.hotstar.com/in",
-            style="primary"
-        ),
-        InlineKeyboardButton(
-            text="📺 ZEE5 Search",
-            url=f"https://www.zee5.com/global/search?q={safe_query}",
-            style="primary"
-        )
-    )
-    return keyboard
-
-
 def make_movie_keyboard(movies, query=""):
     keyboard = InlineKeyboardMarkup()
 
@@ -527,7 +509,6 @@ def make_movie_keyboard(movies, query=""):
             )
         )
 
-    add_ott_buttons(keyboard, query)
     return keyboard
 
 
@@ -557,13 +538,10 @@ def group_movie_search(message):
         return
 
     if not movies:
-        keyboard = add_ott_buttons(InlineKeyboardMarkup(), query)
         send_group_reply(
             message,
-            "🎬 ಈ ಬಾಟ್‌ನ ಫೈಲ್‌ಗಳಲ್ಲಿ ಸಿನಿಮಾ ಸಿಗಲಿಲ್ಲ. ಅಧಿಕೃತ OTT ನಲ್ಲಿ ಹುಡುಕಿ.\n\n"
-            "🎬 Movie not found in bot files. Search official OTT services below.",
-            reply_markup=keyboard,
-            disable_web_page_preview=True
+            "🎬 ಈ ಬಾಟ್‌ನಲ್ಲಿ ಅನುಮತಿ ಇರುವ ಫೈಲ್ ಸಿಗಲಿಲ್ಲ.\n\n"
+            "🎬 No authorized movie file found."
         )
         return
 
@@ -611,13 +589,10 @@ def private_movie_search(message):
         return
 
     if not movies:
-        keyboard = add_ott_buttons(InlineKeyboardMarkup(), query)
         send_auto_delete_message(
             message.chat.id,
-            "🎬 ಈ ಬಾಟ್‌ನ ಫೈಲ್‌ಗಳಲ್ಲಿ ಸಿನಿಮಾ ಸಿಗಲಿಲ್ಲ. ಅಧಿಕೃತ OTT ನಲ್ಲಿ ಹುಡುಕಿ.\n\n"
-            "🎬 Movie not found in bot files. Search official OTT services below.",
-            reply_markup=keyboard,
-            disable_web_page_preview=True
+            "🎬 ಈ ಬಾಟ್‌ನಲ್ಲಿ ಅನುಮತಿ ಇರುವ ಫೈಲ್ ಸಿಗಲಿಲ್ಲ.\n\n"
+            "🎬 No authorized movie file found."
         )
         return
 
