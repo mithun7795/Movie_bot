@@ -450,6 +450,14 @@ def send_movie(chat_id, movie_key):
         InlineKeyboardButton(
             "📢 Private Channel 3",
             url="https://t.me/+Ed-2z4Hs8thmMDll"
+        ),
+        InlineKeyboardButton(
+            "📢 SHARE GROUP LINK",
+            url=(
+                "https://t.me/share/url"
+                "?url=https%3A%2F%2Ft.me%2F%2BlHDgsmPc3LkwYjFl"
+                "&text=Join%20Our%20Telegram%20Group"
+            )
         )
     )
 
