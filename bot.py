@@ -328,97 +328,100 @@ def get_archive_metadata(identifier):
 
 
 def search_archive_movies(query):
-    """Search IA more broadly, but return only explicitly reusable movie files."""
-    query = (query or "").strip()
-    words = re.findall(r"[\w-]+", query.casefold())
-    if len("".join(words)) < 3 or not words:
+    query = query.strip()
+    search_words = re.findall(r"[\w-]+", query.casefold())
+    if len(re.sub(r"\s+", "", query)) < 3 or not search_words:
         return []
 
-    # Search phrase and all title words. The old 8-result exact-phrase
-    # query could miss items indexed with slightly different title metadata.
-    phrase = " ".join(words)
-    search_queries = [
-        f'mediatype:movies AND title:"{phrase}"',
-        "mediatype:movies AND " + " AND ".join(f"title:{word}" for word in words)
-    ]
-
-    archive_movies = []
-    seen = set()
+    # Search title terms broadly, then require every searched word in the
+    # returned title. This is less restrictive than an exact full-title phrase.
+    safe_words = [word.replace('"', "") for word in search_words[:8]]
+    title_terms = " OR ".join(f'"{word}"' for word in safe_words)
+    archive_query = f'mediatype:movies AND title:({title_terms})'
 
     try:
-        for archive_query in search_queries:
-            response = requests.get(
-                ARCHIVE_SEARCH_URL,
-                params=[
-                    ("q", archive_query),
-                    ("fl[]", "identifier"),
-                    ("fl[]", "title"),
-                    ("rows", "50"),
-                    ("page", "1"),
-                    ("output", "json")
-                ],
-                timeout=25
-            )
-            response.raise_for_status()
-            docs = response.json().get("response", {}).get("docs", [])
+        response = requests.get(
+            ARCHIVE_SEARCH_URL,
+            params=[
+                ("q", archive_query),
+                ("fl[]", "identifier"),
+                ("fl[]", "title"),
+                ("rows", "50"),
+                ("page", "1"),
+                ("output", "json")
+            ],
+            timeout=25
+        )
+        response.raise_for_status()
+        docs = response.json().get("response", {}).get("docs", [])
 
-            for item in docs:
-                identifier = item.get("identifier")
-                title = item.get("title") or "Internet Archive Movie"
-                if not identifier or identifier in seen:
+        archive_movies = []
+        seen = set()
+
+        for item in docs:
+            identifier = item.get("identifier")
+            title = item.get("title") or "Internet Archive Movie"
+            normalized_title = " ".join(re.findall(r"[\w-]+", title.casefold()))
+
+            if not identifier or identifier in seen:
+                continue
+            if not all(word in normalized_title for word in search_words):
+                continue
+            seen.add(identifier)
+
+            try:
+                metadata = get_archive_metadata(identifier)
+                item_metadata = metadata.get("metadata", {})
+                license_url = item_metadata.get("licenseurl", "")
+
+                if not archive_license_allowed(license_url):
                     continue
-                seen.add(identifier)
 
-                normalized_title = " ".join(re.findall(r"\w+", title.casefold()))
-                if not all(word in normalized_title for word in words):
-                    continue
+                files = metadata.get("files", [])
+                eligible_file = None
 
-                try:
-                    metadata = get_archive_metadata(identifier)
-                    item_metadata = metadata.get("metadata", {})
-                    license_url = item_metadata.get("licenseurl", "")
-                    if not archive_license_allowed(license_url):
+                for archive_file in files:
+                    filename = archive_file.get("name", "")
+                    extension = os.path.splitext(filename)[1].lower()
+                    size_text = archive_file.get("size", "0")
+
+                    if extension not in {
+                        ".mp4", ".m4v", ".mpeg", ".mpg",
+                        ".mkv", ".mov", ".webm", ".ogv"
+                    }:
                         continue
 
-                    eligible_files = []
-                    for archive_file in metadata.get("files", []):
-                        filename = archive_file.get("name", "")
-                        extension = os.path.splitext(filename)[1].lower()
-                        if extension not in {
-                            ".mp4", ".m4v", ".mpeg", ".mpg",
-                            ".mkv", ".mov", ".webm", ".ogv"
-                        }:
-                            continue
-                        try:
-                            size = int(archive_file.get("size", "0"))
-                        except (TypeError, ValueError):
-                            continue
-                        if 0 < size <= ARCHIVE_MAX_BYTES:
-                            eligible_files.append((size, archive_file))
-
-                    if not eligible_files:
+                    try:
+                        size = int(size_text)
+                    except (TypeError, ValueError):
                         continue
 
-                    eligible_files.sort(key=lambda pair: (
-                        os.path.splitext(pair[1].get("name", ""))[1].lower()
-                        not in {".mp4", ".m4v"}, pair[0]
-                    ))
-                    chosen = eligible_files[0][1]
+                    if 0 < size <= ARCHIVE_MAX_BYTES:
+                        eligible_file = archive_file
+                        break
 
-                    archive_movies.append({
-                        "archive_identifier": identifier,
-                        "title": item_metadata.get("title", title),
-                        "archive_license": license_url,
-                        "archive_filename": chosen.get("name", ""),
-                        "archive_size": int(chosen.get("size", "0"))
-                    })
-                except Exception:
-                    logging.exception("Internet Archive item skipped: %s", identifier)
+                if not eligible_file:
+                    continue
+
+                archive_movies.append({
+                    "archive_identifier": identifier,
+                    "title": title,
+                    "archive_license": license_url,
+                    "archive_filename": eligible_file.get("name", ""),
+                    "archive_size": int(eligible_file.get("size", "0"))
+                })
+
+            except Exception:
+                logging.exception(
+                    "Internet Archive item skipped: %s",
+                    identifier
+                )
 
         return archive_movies
+
     except Exception:
         logging.exception("Internet Archive search failed")
-        return archive_movies
+        return []
 
 
 def search_all_movies(query):
@@ -475,7 +478,25 @@ def receive_channel_movie(message):
 
 # ---------------- MOVIE BUTTONS ----------------
 
-def make_movie_keyboard(movies):
+def add_ott_buttons(keyboard, query):
+    """Add official streaming-service search links; never download OTT files."""
+    safe_query = quote(query or "", safe="")
+    keyboard.add(
+        InlineKeyboardButton(
+            text="📺 JioCinema / JioHotstar",
+            url="https://www.hotstar.com/in",
+            style="primary"
+        ),
+        InlineKeyboardButton(
+            text="📺 ZEE5 Search",
+            url=f"https://www.zee5.com/global/search?q={safe_query}",
+            style="primary"
+        )
+    )
+    return keyboard
+
+
+def make_movie_keyboard(movies, query=""):
     keyboard = InlineKeyboardMarkup()
 
     keyboard.add(
@@ -506,6 +527,7 @@ def make_movie_keyboard(movies):
             )
         )
 
+    add_ott_buttons(keyboard, query)
     return keyboard
 
 
@@ -535,14 +557,17 @@ def group_movie_search(message):
         return
 
     if not movies:
+        keyboard = add_ott_buttons(InlineKeyboardMarkup(), query)
         send_group_reply(
             message,
-            "🎬 This movie is currently unavailable. I will update you if I find it. Please wait.\n\n"
-            "🎬 ಈ ಮೂವಿ ಸದ್ಯಕ್ಕೆ ಲಭ್ಯವಿಲ್ಲ. ಸಿಕ್ಕಿದರೆ ಅಪ್‌ಡೇಟ್ ಮಾಡುತ್ತೇನೆ. ದಯವಿಟ್ಟು ಕಾಯಿರಿ."
+            "🎬 ಈ ಬಾಟ್‌ನ ಫೈಲ್‌ಗಳಲ್ಲಿ ಸಿನಿಮಾ ಸಿಗಲಿಲ್ಲ. ಅಧಿಕೃತ OTT ನಲ್ಲಿ ಹುಡುಕಿ.\n\n"
+            "🎬 Movie not found in bot files. Search official OTT services below.",
+            reply_markup=keyboard,
+            disable_web_page_preview=True
         )
         return
 
-    keyboard = make_movie_keyboard(movies)
+    keyboard = make_movie_keyboard(movies, query)
 
     if not keyboard.keyboard:
         send_group_reply(
@@ -586,14 +611,17 @@ def private_movie_search(message):
         return
 
     if not movies:
+        keyboard = add_ott_buttons(InlineKeyboardMarkup(), query)
         send_auto_delete_message(
             message.chat.id,
-            "🎬 This movie is currently unavailable. I will update you if I find it. Please wait.\n\n"
-            "🎬 ಈ ಮೂವಿ ಸದ್ಯಕ್ಕೆ ಲಭ್ಯವಿಲ್ಲ. ಸಿಕ್ಕಿದರೆ ಅಪ್‌ಡೇಟ್ ಮಾಡುತ್ತೇನೆ. ದಯವಿಟ್ಟು ಕಾಯಿರಿ."
+            "🎬 ಈ ಬಾಟ್‌ನ ಫೈಲ್‌ಗಳಲ್ಲಿ ಸಿನಿಮಾ ಸಿಗಲಿಲ್ಲ. ಅಧಿಕೃತ OTT ನಲ್ಲಿ ಹುಡುಕಿ.\n\n"
+            "🎬 Movie not found in bot files. Search official OTT services below.",
+            reply_markup=keyboard,
+            disable_web_page_preview=True
         )
         return
 
-    keyboard = make_movie_keyboard(movies)
+    keyboard = make_movie_keyboard(movies, query)
 
     if not keyboard.keyboard:
         send_auto_delete_message(
