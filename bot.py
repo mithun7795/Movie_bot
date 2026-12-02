@@ -1,4 +1,3 @@
-
 import os
 import re
 import secrets
@@ -59,6 +58,7 @@ def delete_message_later(chat_id, message_id, notify_chat_id=None):
     def delete_message():
         try:
             bot.delete_message(chat_id, message_id)
+
             logging.info(
                 "AUTO DELETE SUCCESS: chat=%s message=%s",
                 chat_id,
@@ -288,7 +288,8 @@ def make_movie_keyboard(movies):
     keyboard.add(
         InlineKeyboardButton(
             text="▶ How to download movies🤔",
-            url="https://t.me/+d7zXcVyVpycyZGZl"
+            url="https://t.me/+d7zXcVyVpycyZGZl",
+            style="primary"
         )
     )
 
@@ -304,7 +305,8 @@ def make_movie_keyboard(movies):
         keyboard.add(
             InlineKeyboardButton(
                 text=f"🎬 {title[:55]}",
-                url=url
+                url=url,
+                style="success"
             )
         )
 
@@ -441,15 +443,18 @@ def send_movie(chat_id, movie_key):
     keyboard.add(
         InlineKeyboardButton(
             "📢 Private Channel 1",
-            url="https://t.me/+95rFGvWeWeUxYzU9"
+            url="https://t.me/+95rFGvWeWeUxYzU9",
+            style="primary"
         ),
         InlineKeyboardButton(
             "📢 Private Channel 2",
-            url="https://t.me/+d07mN9MUE_04OGQ1"
+            url="https://t.me/+d07mN9MUE_04OGQ1",
+            style="success"
         ),
         InlineKeyboardButton(
             "📢 Private Channel 3",
-            url="https://t.me/+Ed-2z4Hs8thmMDll"
+            url="https://t.me/+Ed-2z4Hs8thmMDll",
+            style="danger"
         ),
         InlineKeyboardButton(
             "🤝 Share Group Link 🔁",
@@ -457,7 +462,8 @@ def send_movie(chat_id, movie_key):
                 "https://t.me/share/url"
                 "?url=https%3A%2F%2Ft.me%2F%2BlHDgsmPc3LkwYjFl"
                 "&text=Join%20movies%20group"
-            )
+            ),
+            style="success"
         )
     )
 
