@@ -57,7 +57,6 @@ def delete_message_later(chat_id, message_id, notify_chat_id=None):
             bot.delete_message(chat_id, message_id)
             logging.info("Auto-deleted message: %s", message_id)
 
-            # Notify the user in private chat after deletion
             if notify_chat_id:
                 bot.send_message(
                     notify_chat_id,
@@ -106,7 +105,6 @@ def get_user_mention(message):
 def send_group_reply(message, text, **kwargs):
 
     mention = get_user_mention(message)
-
     full_text = f"{mention}, {text}"
 
     return send_group_message(
@@ -252,13 +250,12 @@ def receive_channel_movie(message):
         logging.info("Channel movie indexed: %s", title)
 
 
-# ---------------- GROUP SEARCH ----------------
+# ---------------- MOVIE BUTTONS ----------------
 
 def make_movie_keyboard(movies):
 
     keyboard = InlineKeyboardMarkup()
 
-    # HOW TO OPEN MOVIE - FIRST BUTTON
     keyboard.add(
         InlineKeyboardButton(
             text="▶ HOW TO OPEN MOVIE",
@@ -266,7 +263,6 @@ def make_movie_keyboard(movies):
         )
     )
 
-    # Movie buttons below
     for movie in movies:
 
         title = movie.get("title", "Movie")
@@ -286,6 +282,8 @@ def make_movie_keyboard(movies):
 
     return keyboard
 
+
+# ---------------- GROUP SEARCH ----------------
 
 @bot.message_handler(
     func=lambda message: (
@@ -336,7 +334,58 @@ def group_movie_search(message):
     )
 
 
-# ---------------- PRIVATE CHAT ----------------
+# ---------------- PRIVATE CHAT MOVIE SEARCH ----------------
+
+@bot.message_handler(
+    func=lambda message: (
+        message.chat.type == "private"
+        and bool(message.text)
+        and not message.text.startswith("/")
+    ),
+    content_types=["text"]
+)
+def private_movie_search(message):
+
+    query = message.text.strip()
+
+    if not query:
+        return
+
+    movies = search_movies(query)
+
+    if movies is None:
+        bot.send_message(
+            message.chat.id,
+            "Search error. ಸ್ವಲ್ಪ ಸಮಯದ ನಂತರ ಪ್ರಯತ್ನಿಸಿ."
+        )
+        return
+
+    if not movies:
+        bot.send_message(
+            message.chat.id,
+            "❌ Movie ಸಿಗಲಿಲ್ಲ. ಬೇರೆ ಹೆಸರಿನಲ್ಲಿ ಹುಡುಕಿ."
+        )
+        return
+
+    keyboard = make_movie_keyboard(movies)
+
+    if not keyboard.keyboard:
+        bot.send_message(
+            message.chat.id,
+            "❌ Movie ಸಿಗಲಿಲ್ಲ."
+        )
+        return
+
+    bot.send_message(
+        message.chat.id,
+        f"🎬 {len(movies)} Movie result(s) ಸಿಕ್ಕಿವೆ.\n"
+        "ನಿಮಗೆ ಬೇಕಾದ Movie ಬಟನ್ ಒತ್ತಿ.",
+        reply_markup=keyboard,
+        disable_web_page_preview=True
+    )
+
+
+# ---------------- PRIVATE CHAT FILE SENDING ----------------
 
 def send_movie(chat_id, movie_key):
 
@@ -362,7 +411,6 @@ def send_movie(chat_id, movie_key):
         "After that, it will be automatically deleted."
     )
 
-    # Private Channel Buttons
     keyboard = InlineKeyboardMarkup(row_width=1)
 
     keyboard.add(
@@ -418,7 +466,6 @@ def send_movie(chat_id, movie_key):
                 reply_markup=keyboard
             )
 
-        # Delete file after 5 minutes and notify in private chat
         delete_message_later(
             sent.chat.id,
             sent.message_id,
@@ -435,6 +482,8 @@ def send_movie(chat_id, movie_key):
         )
 
 
+# ---------------- START COMMAND ----------------
+
 @bot.message_handler(commands=["start"])
 def start_command(message):
 
@@ -450,9 +499,9 @@ def start_command(message):
         bot.send_message(
             message.chat.id,
             "ನಮಸ್ಕಾರ! 👋\n\n"
-            "Groupನಲ್ಲಿ Movie ಹೆಸರು ಹುಡುಕಿ.\n"
-            "Movie ಬಟನ್ ಒತ್ತಿ ಇಲ್ಲಿ START ಮಾಡಿದರೆ "
-            "ಫೈಲ್ ನಿಮಗೆ Private Chatನಲ್ಲಿ ಬರುತ್ತದೆ."
+            "ಇಲ್ಲಿ Movie ಹೆಸರು ಕಳುಹಿಸಿ.\n"
+            "ನಿಮಗೆ Movie ಬಟನ್‌ಗಳು ಬರುತ್ತವೆ. "
+            "ಬೇಕಾದ Movie ಬಟನ್ ಒತ್ತಿ."
         )
 
 
@@ -500,6 +549,7 @@ def telegram_webhook():
 
 
 # Register webhook when Render starts the service
+
 RENDER_URL = os.getenv("RENDER_EXTERNAL_URL", "").rstrip("/")
 
 if RENDER_URL:
