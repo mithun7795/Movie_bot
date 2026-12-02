@@ -1,3 +1,4 @@
+
 import os
 import re
 import secrets
@@ -134,10 +135,23 @@ def send_group_reply(message, text, **kwargs):
 def normalize_movie_text(text):
     text = str(text or "").casefold()
 
-    # Treat hyphens, underscores, dots and punctuation as spaces.
+    # Hyphens, underscores, dots and punctuation are treated as spaces.
     text = re.sub(r"[^\w]+", " ", text, flags=re.UNICODE)
 
     return " ".join(text.split())
+
+
+def clean_movie_name(title):
+    title = str(title or "").strip()
+
+    title = re.sub(
+        r"\.(mkv|mp4|avi|mov|m4v|mpeg|mpg|webm)$",
+        "",
+        title,
+        flags=re.IGNORECASE,
+    )
+
+    return title
 
 
 def detect_movie_language(title):
@@ -195,6 +209,10 @@ def make_movie_button_title(title):
         year = detect_movie_year(movie_name)
         file_size = "Size N/A"
 
+    movie_name = clean_movie_name(movie_name)
+    movie_name = re.sub(r"[_-]+", " ", movie_name)
+    movie_name = " ".join(movie_name.split())
+
     suffix = f" | {language} | {year} | {file_size}"
     available_name_length = max(1, 64 - len("🎬 ") - len(suffix))
 
@@ -235,38 +253,61 @@ def save_movie(title, file_id, file_type):
 
 
 def search_movies(query):
-    query = query.strip()
+    search_name = normalize_movie_text(query)
 
-    search_words = normalize_movie_text(query).split()
-    if not search_words:
+    if not search_name:
         logging.info("Search ignored: query empty")
         return []
 
+    matched_movies = []
+    page_size = 1000
+    offset = 0
+
     try:
-        # Search Supabase using one word, then compare all words
-        # after normalizing hyphens, underscores and spaces.
-        search_word = max(search_words, key=len)
+        # Read all Supabase records in pages.
+        while True:
+            response = HTTP.get(
+                SUPABASE_TABLE,
+                headers={
+                    **SUPABASE_HEADERS,
+                    "Range-Unit": "items",
+                    "Range": f"{offset}-{offset + page_size - 1}",
+                },
+                params={
+                    "select": "movie_key,title,file_id,file_type",
+                    "order": "created_at.desc",
+                    "limit": page_size,
+                },
+                timeout=(10, 25),
+            )
+            response.raise_for_status()
 
-        response = HTTP.get(
-            SUPABASE_TABLE,
-            headers=SUPABASE_HEADERS,
-            params={
-                "select": "movie_key,title,file_id,file_type",
-                "title": f"ilike.*{search_word}*",
-                "order": "created_at.desc",
-                "limit": 100,
-            },
-            timeout=(10, 25),
+            results = response.json()
+
+            for movie in results:
+                stored_title = str(movie.get("title", ""))
+
+                # Stored title format:
+                # Movie Name | Language | Year | File Size
+                movie_name = stored_title.split(" | ", 1)[0].strip()
+                movie_name = clean_movie_name(movie_name)
+
+                normalized_title = normalize_movie_text(movie_name)
+
+                # Exact full-name match only.
+                if normalized_title == search_name:
+                    matched_movies.append(movie)
+
+            if len(results) < page_size:
+                break
+
+            offset += page_size
+
+        logging.info(
+            "Exact movie search: query=%s matches=%s",
+            query,
+            len(matched_movies),
         )
-        response.raise_for_status()
-        results = response.json()
-        matched_movies = []
-
-        for movie in results:
-            title = normalize_movie_text(movie.get("title", ""))
-
-            if all(word in title for word in search_words):
-                matched_movies.append(movie)
 
         return matched_movies
 
@@ -302,6 +343,7 @@ def get_movie(movie_key):
 ARCHIVE_SEARCH_URL = "https://archive.org/advancedsearch.php"
 ARCHIVE_METADATA_URL = "https://archive.org/metadata/"
 MAX_ARCHIVE_FILE_BYTES = 48 * 1024 * 1024
+
 
 ALLOWED_LICENSE_MARKERS = (
     "publicdomain",
@@ -368,13 +410,14 @@ def choose_archive_video_file(files):
 
 
 def archive_search_movies(query, limit=8):
-    query = query.strip()
-    safe_words = normalize_movie_text(query).split()
+    search_name = normalize_movie_text(query)
 
-    if not safe_words:
+    if not search_name:
         return []
 
-    phrase = " ".join(safe_words)
+    phrase = search_name
+    safe_words = search_name.split()
+
     queries = [
         f'mediatype:movies AND title:"{phrase}"',
         "mediatype:movies AND " + " AND ".join(f"title:{word}" for word in safe_words),
@@ -422,7 +465,14 @@ def archive_search_movies(query, limit=8):
                 continue
 
             metadata = archive_item.get("metadata", {})
+
             if not archive_is_allowed(metadata):
+                continue
+
+            title = str(metadata.get("title") or doc.get("title") or identifier)
+
+            # Archive results must also match the complete movie name.
+            if normalize_movie_text(title) != search_name:
                 continue
 
             video_file = choose_archive_video_file(archive_item.get("files", []))
@@ -438,7 +488,6 @@ def archive_search_movies(query, limit=8):
                         file_size = 0
                     break
 
-            title = str(metadata.get("title") or doc.get("title") or identifier)
             language = detect_movie_language(title)
             year = detect_movie_year(title)
             size_text = format_file_size(file_size)
@@ -449,6 +498,7 @@ def archive_search_movies(query, limit=8):
                 "filename": video_file,
                 "display_title": f"{title} | {language} | {year} | {size_text}",
             })
+
             if len(found) >= limit:
                 return found
 
@@ -504,6 +554,9 @@ def make_movie_keyboard(movies, archive_movies=None):
 
         if len(parts) == 4:
             movie_name, language, year, file_size = parts
+            movie_name = re.sub(r"[_-]+", " ", movie_name)
+            movie_name = " ".join(movie_name.split())
+
             suffix = f" | {language} | {year} | {file_size}"
             available_name_length = max(1, 64 - len("🎬 ") - len(suffix))
             button_title = f"🎬 {movie_name[:available_name_length]}{suffix}"
@@ -523,6 +576,7 @@ def make_movie_keyboard(movies, archive_movies=None):
 
 def search_all_movies(query):
     channel_movies = search_movies(query)
+
     if channel_movies is None:
         logging.warning("Supabase search failed; trying licensed Archive search")
         channel_movies = []
@@ -618,7 +672,7 @@ def receive_channel_movie(message):
     if not file_id:
         return
 
-    # Prefer the actual uploaded filename so the full filename appears on the button.
+    # Keep the original uploaded filename.
     original_title = file_name or message.caption or "Movie"
 
     language = detect_movie_language(original_title)
@@ -643,8 +697,10 @@ def receive_channel_movie(message):
 )
 def group_movie_search(message):
     query = message.text.strip()
+
     if len(normalize_movie_text(query).replace(" ", "")) < 3:
         return
+
     try:
         send_search_results(message.chat.id, message, query, group=True)
     except Exception:
@@ -664,8 +720,10 @@ def group_movie_search(message):
 )
 def private_movie_search(message):
     query = message.text.strip()
+
     if len(normalize_movie_text(query).replace(" ", "")) < 3:
         return
+
     try:
         send_search_results(message.chat.id, message, query, group=False)
     except Exception:
@@ -686,6 +744,7 @@ def send_movie(chat_id, movie_key):
 
     file_id = movie["file_id"]
     file_type = movie["file_type"]
+
     file_caption = (
         "👇👇👇👇👇\n\n"
         "📢 ಫಾರ್ವರ್ಡ್ ಮಾಡಿ, ಬೇಗ ಡೌನ್‌ಲೋಡ್ ಮಾಡಿಕೊಳ್ಳಿ!\n"
@@ -716,6 +775,7 @@ def send_movie(chat_id, movie_key):
             sent = bot.send_document(chat_id, file_id, caption=file_caption, reply_markup=keyboard)
 
         delete_message_later(sent.chat.id, sent.message_id, notify_chat_id=chat_id)
+
     except Exception:
         logging.exception("File sending failed")
         bot.send_message(chat_id, "ಫೈಲ್ ಕಳುಹಿಸಲು ಆಗಲಿಲ್ಲ. ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.")
@@ -723,6 +783,7 @@ def send_movie(chat_id, movie_key):
 
 def send_archive_movie(chat_id, identifier):
     archive_item = get_archive_metadata(identifier)
+
     if not archive_item:
         bot.send_message(
             chat_id,
@@ -732,11 +793,13 @@ def send_archive_movie(chat_id, identifier):
         return
 
     metadata = archive_item.get("metadata", {})
+
     if not archive_is_allowed(metadata):
         bot.send_message(chat_id, "ಈ ಫೈಲ್‌ಗೆ ಮರುಹಂಚಿಕೆ ಪರವಾನಗಿ ದೃಢಪಟ್ಟಿಲ್ಲ.")
         return
 
     filename = choose_archive_video_file(archive_item.get("files", []))
+
     if not filename:
         bot.send_message(chat_id, "ಅನುಮತಿ ಇರುವ, ಕಳುಹಿಸಬಹುದಾದ ವೀಡಿಯೊ ಫೈಲ್ ಸಿಗಲಿಲ್ಲ.")
         return
@@ -759,13 +822,17 @@ def send_archive_movie(chat_id, identifier):
 
         buffer = io.BytesIO()
         total = 0
+
         for chunk in response.iter_content(chunk_size=1024 * 256):
             if not chunk:
                 continue
+
             total += len(chunk)
+
             if total > MAX_ARCHIVE_FILE_BYTES:
                 bot.send_message(chat_id, "ಈ ಫೈಲ್ Telegram ಮೂಲಕ ಕಳುಹಿಸಲು ತುಂಬಾ ದೊಡ್ಡದಾಗಿದೆ.")
                 return
+
             buffer.write(chunk)
 
         if total == 0:
@@ -787,12 +854,15 @@ def send_archive_movie(chat_id, identifier):
     except requests.exceptions.SSLError:
         logging.exception("Archive download SSL error: %s", identifier)
         bot.send_message(chat_id, "Archive ಸಂಪರ್ಕದಲ್ಲಿ SSL ದೋಷ ಬಂದಿದೆ. ಸ್ವಲ್ಪ ಸಮಯದ ನಂತರ ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.")
+
     except requests.exceptions.RequestException:
         logging.exception("Archive download failed: %s", identifier)
         bot.send_message(chat_id, "Archive ಫೈಲ್ ಡೌನ್‌ಲೋಡ್ ಆಗಲಿಲ್ಲ. ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.")
+
     except Exception:
         logging.exception("Archive file send failed: %s", identifier)
         bot.send_message(chat_id, "ಫೈಲ್ ಕಳುಹಿಸಲು ಆಗಲಿಲ್ಲ. ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.")
+
     finally:
         if response is not None:
             response.close()
@@ -803,13 +873,17 @@ def send_archive_movie(chat_id, identifier):
 @bot.message_handler(commands=["start"])
 def start_command(message):
     parts = message.text.split(maxsplit=1)
+
     if len(parts) > 1:
         payload = parts[1].strip()
+
         if payload.startswith("m_"):
             send_movie(message.chat.id, payload[2:])
             return
+
         if payload.startswith("a_"):
             identifier = payload[2:]
+
             if re.fullmatch(r"[A-Za-z0-9_-]{1,62}", identifier):
                 send_archive_movie(message.chat.id, identifier)
             else:
@@ -837,6 +911,7 @@ WEBHOOK_SECRET = hashlib.sha256(BOT_TOKEN.encode()).hexdigest()[:40]
 @app.route(f"/telegram/{WEBHOOK_SECRET}", methods=["POST"])
 def telegram_webhook():
     supplied_secret = request.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
+
     if supplied_secret != WEBHOOK_SECRET:
         return "Unauthorized", 403
 
@@ -844,6 +919,7 @@ def telegram_webhook():
         update = telebot.types.Update.de_json(request.get_data().decode("utf-8"))
         bot.process_new_updates([update])
         return "OK", 200
+
     except Exception:
         logging.exception("Webhook error")
         return "Error", 500
@@ -852,6 +928,7 @@ def telegram_webhook():
 # ---------------- REGISTER WEBHOOK ----------------
 
 RENDER_URL = os.getenv("RENDER_EXTERNAL_URL", "").rstrip("/")
+
 if RENDER_URL:
     try:
         bot.set_webhook(
@@ -860,5 +937,6 @@ if RENDER_URL:
             allowed_updates=["message", "channel_post", "callback_query"],
         )
         logging.info("Telegram webhook registered")
+
     except Exception:
         logging.exception("Webhook registration failed")
