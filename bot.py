@@ -9,6 +9,7 @@ import requests
 import html
 import difflib
 import unicodedata
+from collections import OrderedDict
 
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
@@ -72,6 +73,39 @@ HTTP.mount("https://", adapter)
 HTTP.mount("http://", adapter)
 
 HTTP.headers.update({"User-Agent": "MovieBot/1.0"})
+
+
+# ---------------- PAGINATION SETTINGS ----------------
+
+MOVIES_PER_PAGE = 7
+
+# Search results are cached while users move between pages.
+SEARCH_CACHE = OrderedDict()
+SEARCH_CACHE_LOCK = threading.Lock()
+MAX_SEARCH_CACHE = 500
+
+
+def save_search_cache(movies):
+    token = secrets.token_hex(5)
+
+    with SEARCH_CACHE_LOCK:
+        SEARCH_CACHE[token] = movies
+        SEARCH_CACHE.move_to_end(token)
+
+        while len(SEARCH_CACHE) > MAX_SEARCH_CACHE:
+            SEARCH_CACHE.popitem(last=False)
+
+    return token
+
+
+def get_search_cache(token):
+    with SEARCH_CACHE_LOCK:
+        movies = SEARCH_CACHE.get(token)
+
+        if movies is not None:
+            SEARCH_CACHE.move_to_end(token)
+
+        return movies
 
 
 # ---------------- AUTO DELETE ----------------
@@ -190,10 +224,6 @@ def normalize_movie_text(text):
 
 
 def canonical_search_text(text):
-    """
-    Normalize common English spelling variations.
-    Example: Bandhu / Bandhoo / Bantu -> Banthu
-    """
     text = normalize_movie_text(text)
 
     replacements = {
@@ -211,10 +241,8 @@ def canonical_search_text(text):
 def clean_movie_name(title):
     title = str(title or "Movie").strip()
 
-    # Remove display metadata
     title = title.split(" | ", 1)[0].strip()
 
-    # Remove uploader prefix
     title = re.sub(
         r"^@[^\s_]+[_-]+",
         "",
@@ -222,7 +250,6 @@ def clean_movie_name(title):
         flags=re.IGNORECASE,
     )
 
-    # Remove file extensions
     title = re.sub(
         r"\.(mp4|mkv|avi|mov|m4v|mpeg|mpg|wmv|webm)$",
         "",
@@ -232,14 +259,12 @@ def clean_movie_name(title):
 
     title = title.replace("_", " ").replace("-", " ")
 
-    # Remove year and release details after it
     title = re.sub(
         r"\b(?:19|20)\d{2}\b.*$",
         "",
         title,
     )
 
-    # Remove language and quality metadata
     title = re.sub(
         r"\b(?:kannada|kan|tamil|telugu|hindi|malayalam|english|"
         r"dual audio|proper|hdrip|webrip|web dl|bluray|brrip|"
@@ -256,12 +281,7 @@ def clean_movie_name(title):
 
 
 def get_title_aliases(title):
-    """
-    Build searchable title variants.
-    This helps when a title contains both English and Kannada names.
-    """
     cleaned = clean_movie_name(title)
-
     aliases = set()
 
     full_name = canonical_search_text(cleaned)
@@ -269,7 +289,6 @@ def get_title_aliases(title):
     if full_name:
         aliases.add(full_name)
 
-    # Extract English/Latin title words
     english_words = re.findall(
         r"[a-zA-Z0-9]+",
         cleaned,
@@ -280,7 +299,6 @@ def get_title_aliases(title):
             canonical_search_text(" ".join(english_words))
         )
 
-    # Extract Kannada title words
     kannada_words = re.findall(
         r"[\u0C80-\u0CFF]+",
         cleaned,
@@ -294,50 +312,20 @@ def get_title_aliases(title):
     return {item for item in aliases if item}
 
 
-def titles_match(query, stored_title):
-    query_name = canonical_search_text(query)
+# ---------------- LANGUAGE / YEAR ----------------
 
-    if not query_name:
-        return False
+LANGUAGE_PATTERNS = [
+    ("Kannada", r"kannada|\bkan\b|ಕನ್ನಡ"),
+    ("Tamil", r"tamil|தமிழ்"),
+    ("Telugu", r"telugu|తెలుగు"),
+    ("Hindi", r"hindi|ಹಿಂದಿ"),
+    ("Malayalam", r"malayalam|മലയാളം"),
+    ("English", r"english"),
+]
 
-    query_words = query_name.split()
-
-    for alias in get_title_aliases(stored_title):
-        if alias == query_name:
-            return True
-
-        alias_words = alias.split()
-
-        # Avoid matching short titles to longer movie titles.
-        if len(query_words) != len(alias_words):
-            continue
-
-        # Allow small spelling differences.
-        similarity = difflib.SequenceMatcher(
-            None,
-            query_name,
-            alias,
-        ).ratio()
-
-        if similarity >= 0.86:
-            return True
-
-    return False
-
-
-# ---------------- LANGUAGE / YEAR / SIZE ----------------
 
 def detect_language(title):
-    checks = [
-        ("Kannada", r"kannada|\bkan\b|ಕನ್ನಡ"),
-        ("Tamil", r"tamil|தமிழ்"),
-        ("Telugu", r"telugu|తెలుగు"),
-        ("Hindi", r"hindi|ಹಿಂದಿ"),
-        ("Malayalam", r"malayalam|മലയാളം"),
-        ("English", r"english"),
-    ]
-
-    for language, pattern in checks:
+    for language, pattern in LANGUAGE_PATTERNS:
         if re.search(pattern, str(title), flags=re.IGNORECASE):
             return language
 
@@ -348,6 +336,78 @@ def detect_year(title):
     match = re.search(r"\b(?:19|20)\d{2}\b", str(title))
     return match.group(0) if match else "Year N/A"
 
+
+def parse_search_query(query):
+    text = str(query or "").strip()
+
+    year_match = re.search(r"\b(19\d{2}|20\d{2})\b", text)
+    year = year_match.group(1) if year_match else None
+
+    language = None
+
+    for language_name, pattern in LANGUAGE_PATTERNS:
+        if re.search(pattern, text, flags=re.IGNORECASE):
+            language = language_name
+            text = re.sub(
+                pattern,
+                " ",
+                text,
+                flags=re.IGNORECASE,
+            )
+            break
+
+    if year:
+        text = re.sub(
+            rf"\b{re.escape(year)}\b",
+            " ",
+            text,
+            count=1,
+        )
+
+    text = re.sub(
+        r"\b(?:proper|hdrip|webrip|web[\s._-]*dl|bluray|brrip|"
+        r"dvdrip|480p|720p|1080p|2160p|4k)\b",
+        " ",
+        text,
+        flags=re.IGNORECASE,
+    )
+
+    text = re.sub(r"[|｜,()\[\]{}]", " ", text)
+    text = re.sub(r"\s+", " ", text).strip()
+
+    return text, year, language
+
+
+def get_search_match_level(query_name, stored_title):
+    query_name = canonical_search_text(query_name)
+
+    if not query_name:
+        return 0
+
+    query_words = query_name.split()
+
+    for alias in get_title_aliases(stored_title):
+        if alias == query_name:
+            return 2
+
+        alias_words = alias.split()
+
+        if len(query_words) != len(alias_words):
+            continue
+
+        similarity = difflib.SequenceMatcher(
+            None,
+            query_name,
+            alias,
+        ).ratio()
+
+        if similarity >= 0.90:
+            return 1
+
+    return 0
+
+
+# ---------------- FILE SIZE ----------------
 
 def format_file_size(size_bytes):
     try:
@@ -421,9 +481,9 @@ def save_movie(title, file_id, file_type):
 # ---------------- FULL MOVIE SEARCH ----------------
 
 def search_movies(query):
-    query = query.strip()
+    movie_name, requested_year, requested_language = parse_search_query(query)
 
-    normalized_query = canonical_search_text(query)
+    normalized_query = canonical_search_text(movie_name)
 
     if len(normalized_query.replace(" ", "")) < 3:
         logging.info("Search ignored: query too short")
@@ -449,7 +509,6 @@ def search_movies(query):
             )
 
             response.raise_for_status()
-
             results = response.json()
 
             if not results:
@@ -458,7 +517,21 @@ def search_movies(query):
             for movie in results:
                 stored_title = movie.get("title", "")
 
-                if titles_match(query, stored_title):
+                if requested_year:
+                    if detect_year(stored_title) != requested_year:
+                        continue
+
+                if requested_language:
+                    if detect_language(stored_title).casefold() != requested_language.casefold():
+                        continue
+
+                match_level = get_search_match_level(
+                    movie_name,
+                    stored_title,
+                )
+
+                if match_level:
+                    movie["_match_level"] = match_level
                     matched_movies.append(movie)
 
             if len(results) < page_size:
@@ -466,9 +539,18 @@ def search_movies(query):
 
             offset += page_size
 
+        matched_movies.sort(
+            key=lambda movie: -movie.get("_match_level", 0)
+        )
+
+        for movie in matched_movies:
+            movie.pop("_match_level", None)
+
         logging.info(
-            "FULL NAME SEARCH: query=%s matches=%s",
+            "FULL NAME SEARCH: query=%s year=%s language=%s matches=%s",
             normalized_query,
+            requested_year,
+            requested_language,
             len(matched_movies),
         )
 
@@ -503,12 +585,12 @@ def get_movie(movie_key):
         return None
 
 
-# ---------------- MOVIE BUTTONS ----------------
+# ---------------- PAGINATION KEYBOARD ----------------
 
 HOW_TO_URL = "https://t.me/+d7zXcVyVpycyZGZl"
 
 
-def make_movie_keyboard(movies):
+def make_movie_keyboard(movies, cache_token, page):
     keyboard = InlineKeyboardMarkup()
 
     keyboard.add(
@@ -519,7 +601,17 @@ def make_movie_keyboard(movies):
         )
     )
 
-    for movie in movies:
+    total_pages = max(
+        1,
+        (len(movies) + MOVIES_PER_PAGE - 1) // MOVIES_PER_PAGE,
+    )
+
+    start = page * MOVIES_PER_PAGE
+    end = start + MOVIES_PER_PAGE
+
+    page_movies = movies[start:end]
+
+    for movie in page_movies:
         movie_key = movie.get("movie_key")
 
         if not movie_key:
@@ -535,6 +627,27 @@ def make_movie_keyboard(movies):
             )
         )
 
+    navigation = []
+
+    if page > 0:
+        navigation.append(
+            InlineKeyboardButton(
+                text="⬅️ Previous",
+                callback_data=f"page:{cache_token}:{page - 1}",
+            )
+        )
+
+    if page < total_pages - 1:
+        navigation.append(
+            InlineKeyboardButton(
+                text="➡️ Next",
+                callback_data=f"page:{cache_token}:{page + 1}",
+            )
+        )
+
+    if navigation:
+        keyboard.row(*navigation)
+
     return keyboard
 
 
@@ -542,6 +655,8 @@ def search_all_movies(query):
     movies = search_movies(query)
     return movies if movies else []
 
+
+# ---------------- SEND SEARCH RESULTS ----------------
 
 def send_search_results(chat_id, message, query, group=False):
     movies = search_all_movies(query)
@@ -561,20 +676,22 @@ def send_search_results(chat_id, message, query, group=False):
 
         return
 
-    keyboard = make_movie_keyboard(movies)
+    cache_token = save_search_cache(movies)
 
-    if not keyboard.keyboard:
-        text = "❌ Movie ಸಿಗಲಿಲ್ಲ."
+    total_pages = max(
+        1,
+        (len(movies) + MOVIES_PER_PAGE - 1) // MOVIES_PER_PAGE,
+    )
 
-        if group:
-            send_group_reply(message, text)
-        else:
-            send_auto_delete_message(chat_id, text)
-
-        return
+    keyboard = make_movie_keyboard(
+        movies,
+        cache_token,
+        0,
+    )
 
     result_text = (
-        f"🎬 {len(movies)} Movie result(s) ಸಿಕ್ಕಿವೆ.\n"
+        f"🎬 ಒಟ್ಟು {len(movies)} Movie result(s) ಸಿಕ್ಕಿವೆ.\n"
+        f"📄 Page 1 / {total_pages}\n"
         "ನಿಮಗೆ ಬೇಕಾದ Movie ಬಟನ್ ಒತ್ತಿ."
     )
 
@@ -593,6 +710,85 @@ def send_search_results(chat_id, message, query, group=False):
             reply_markup=keyboard,
             disable_web_page_preview=True,
         )
+
+
+# ---------------- NEXT / PREVIOUS BUTTON HANDLER ----------------
+
+@bot.callback_query_handler(
+    func=lambda call: bool(call.data) and call.data.startswith("page:")
+)
+def pagination_callback(call):
+    try:
+        parts = call.data.split(":")
+
+        if len(parts) != 3:
+            bot.answer_callback_query(
+                call.id,
+                "Invalid page request.",
+            )
+            return
+
+        cache_token = parts[1]
+        page = int(parts[2])
+
+        movies = get_search_cache(cache_token)
+
+        if movies is None:
+            bot.answer_callback_query(
+                call.id,
+                "Search expired. ಮತ್ತೆ Movie ಹೆಸರು ಹುಡುಕಿ.",
+                show_alert=True,
+            )
+            return
+
+        total_pages = max(
+            1,
+            (len(movies) + MOVIES_PER_PAGE - 1) // MOVIES_PER_PAGE,
+        )
+
+        if page < 0 or page >= total_pages:
+            bot.answer_callback_query(
+                call.id,
+                "ಈ Page ಲಭ್ಯವಿಲ್ಲ.",
+            )
+            return
+
+        keyboard = make_movie_keyboard(
+            movies,
+            cache_token,
+            page,
+        )
+
+        result_text = (
+            f"🎬 ಒಟ್ಟು {len(movies)} Movie result(s) ಸಿಕ್ಕಿವೆ.\n"
+            f"📄 Page {page + 1} / {total_pages}\n"
+            "ನಿಮಗೆ ಬೇಕಾದ Movie ಬಟನ್ ಒತ್ತಿ."
+        )
+
+        bot.edit_message_text(
+            result_text,
+            chat_id=call.message.chat.id,
+            message_id=call.message.message_id,
+            reply_markup=keyboard,
+            disable_web_page_preview=True,
+        )
+
+        bot.answer_callback_query(
+            call.id,
+            f"Page {page + 1}",
+        )
+
+    except Exception:
+        logging.exception("Pagination failed")
+
+        try:
+            bot.answer_callback_query(
+                call.id,
+                "Page ಬದಲಾಯಿಸಲು ಆಗಲಿಲ್ಲ. ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.",
+                show_alert=True,
+            )
+        except Exception:
+            pass
 
 
 # ---------------- CHANNEL FILES ----------------
