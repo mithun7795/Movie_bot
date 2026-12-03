@@ -221,7 +221,6 @@ def normalize_movie_text(text):
     )
 
 
-# Exact normalization: no spelling substitutions
 def canonical_search_text(text):
     return normalize_movie_text(text)
 
@@ -254,7 +253,7 @@ def clean_movie_name(title):
     )
 
     title = re.sub(
-        r"\b(?:kannada|kannad|\bkan\b|tamil|telugu|hindi|malayalam|english|"
+        r"\b(?:kannada|kannad|kan|tamil|telugu|hindi|malayalam|english|"
         r"dual audio|proper|hdrip|webrip|web dl|bluray|brrip|"
         r"dvdrip|480p|720p|1080p|2160p|4k)\b.*$",
         "",
@@ -268,36 +267,16 @@ def clean_movie_name(title):
     return title.strip(" ._-|｜") or "Movie"
 
 
+# STRICT: only the complete movie name is searchable.
+# No English-only or Kannada-only partial aliases.
 def get_title_aliases(title):
     cleaned = clean_movie_name(title)
-    aliases = set()
-
     full_name = canonical_search_text(cleaned)
 
-    if full_name:
-        aliases.add(full_name)
+    if not full_name or full_name == "movie":
+        return set()
 
-    english_words = re.findall(
-        r"[a-zA-Z0-9]+",
-        cleaned,
-    )
-
-    if english_words:
-        aliases.add(
-            canonical_search_text(" ".join(english_words))
-        )
-
-    kannada_words = re.findall(
-        r"[\u0C80-\u0CFF]+",
-        cleaned,
-    )
-
-    if kannada_words:
-        aliases.add(
-            normalize_movie_text(" ".join(kannada_words))
-        )
-
-    return {item for item in aliases if item}
+    return {full_name}
 
 
 # ---------------- LANGUAGE / YEAR ----------------
@@ -392,10 +371,10 @@ def parse_search_query(query):
     return text, year, language
 
 
-# STRICT MATCH: ONLY EXACT NAME MATCHING
+# ---------------- EXACT MOVIE MATCH ----------------
 
 def get_search_match_level(query_name, stored_title):
-    query_name = normalize_movie_text(query_name)
+    query_name = canonical_search_text(query_name)
 
     if not query_name:
         return 0
@@ -421,6 +400,8 @@ def format_file_size(size_bytes):
 
     return f"{size_bytes / (1024 * 1024):.0f} MB"
 
+
+# ---------------- BUTTON TITLE ----------------
 
 def make_movie_button_title(movie):
     stored_title = movie.get("title", "Movie")
@@ -453,7 +434,6 @@ def make_movie_button_title(movie):
 
     label = f"🎬 {movie_name} | {language} | {year} | {size}"
 
-    # Keep the language/year information visible
     if len(label) > 64:
         fixed = f"🎬 | {language} | {year} | {size}"
         available = max(1, 64 - len(fixed))
@@ -806,6 +786,35 @@ def pagination_callback(call):
 
 # ---------------- CHANNEL FILES ----------------
 
+def is_valid_movie_title(title):
+    cleaned = clean_movie_name(title)
+    normalized = normalize_movie_text(cleaned)
+
+    invalid_names = {
+        "",
+        "movie",
+        "video",
+        "file",
+        "document",
+        "telegram",
+        "unknown",
+        "untitled",
+    }
+
+    if normalized in invalid_names:
+        return False
+
+    # Reject generic automatically generated filenames.
+    if re.fullmatch(
+        r"(?:video|file|document|movie|telegram)[ _-]*\d*",
+        cleaned.strip(),
+        flags=re.IGNORECASE,
+    ):
+        return False
+
+    return len(normalized.replace(" ", "")) >= 2
+
+
 def process_channel_movie(message):
     channel_id = str(message.chat.id)
 
@@ -849,19 +858,49 @@ def process_channel_movie(message):
         logging.info("Channel post has no supported file")
         return
 
-    caption = message.caption or ""
-    file_name = file_name or ""
+    caption = (message.caption or "").strip()
+    file_name = (file_name or "").strip()
 
-    source_title = caption or file_name or "Movie"
+    # IMPORTANT:
+    # Use the real filename first when it contains a movie title.
+    # Use caption as fallback only when filename is generic or missing.
+
+    filename_title = clean_movie_name(file_name)
+    caption_title = clean_movie_name(caption)
+
+    if is_valid_movie_title(filename_title):
+        movie_name = filename_title
+        title_source = "filename"
+
+    elif is_valid_movie_title(caption_title):
+        movie_name = caption_title
+        title_source = "caption"
+
+    else:
+        logging.warning(
+            "Movie skipped: no valid movie title. filename=%s caption=%s",
+            file_name,
+            caption,
+        )
+        return
+
+    # Language and year can be found in either caption or filename.
     metadata_text = f"{caption} {file_name}"
 
-    movie_name = clean_movie_name(source_title)
     language = detect_language(metadata_text)
     year = detect_year(metadata_text)
     size_label = format_file_size(file_size)
 
     stored_title = (
         f"{movie_name} | {language} | {year} | {size_label}"
+    )
+
+    logging.info(
+        "INDEXING MOVIE: title=%s source=%s file_name=%s caption=%s",
+        stored_title,
+        title_source,
+        file_name,
+        caption,
     )
 
     if save_movie(stored_title, file_id, file_type):
