@@ -1,3 +1,4 @@
+
 import os
 import re
 import secrets
@@ -74,11 +75,12 @@ def delete_message_later(chat_id, message_id, notify_chat_id=None):
                     "after 5 minutes."
                 )
 
-        except Exception:
-            logging.exception(
-                "AUTO DELETE FAILED: chat=%s message=%s",
+        except Exception as error:
+            logging.warning(
+                "AUTO DELETE FAILED: chat=%s message=%s error=%s",
                 chat_id,
-                message_id
+                message_id,
+                error
             )
 
         finally:
@@ -150,6 +152,136 @@ def send_group_reply(message, text, **kwargs):
     )
 
 
+# ---------------- MOVIE NAME / LANGUAGE / YEAR / SIZE ----------------
+
+def normalize_movie_text(text):
+    text = str(text or "").casefold()
+
+    # Hyphen, underscore and spaces are treated equally
+    text = re.sub(r"[_\-\W]+", " ", text, flags=re.UNICODE)
+
+    return " ".join(text.split())
+
+
+def clean_movie_name(title):
+    title = str(title or "").strip()
+
+    # Remove existing metadata suffix
+    title = title.split(" | ", 1)[0].strip()
+
+    # Remove file extension
+    title = re.sub(
+        r"\.(mkv|mp4|avi|mov|m4v|mpeg|mpg|webm)$",
+        "",
+        title,
+        flags=re.IGNORECASE
+    )
+
+    # Remove uploader prefix such as @newrockers1_
+    title = re.sub(
+        r"^@[\w.]+[_\-\s]+",
+        "",
+        title,
+        flags=re.UNICODE
+    )
+
+    # Remove leading separators
+    title = re.sub(r"^[\W_]+", "", title, flags=re.UNICODE)
+
+    # Remove year and everything after it
+    title = re.sub(
+        r"\b(19\d{2}|20\d{2})\b.*$",
+        "",
+        title,
+        flags=re.IGNORECASE
+    )
+
+    # Remove language / quality suffix if no year was found
+    title = re.sub(
+        r"\b(kannada|telugu|tamil|hindi|malayalam|marathi|english|"
+        r"bengali|punjabi|gujarati|urdu|480p|720p|1080p|2160p|"
+        r"4k|8k|hdrip|webrip|web-dl|bluray|brrip|dvdrip|"
+        r"x264|x265|hevc|aac|h264|h265)\b.*$",
+        "",
+        title,
+        flags=re.IGNORECASE
+    )
+
+    title = re.sub(r"[_-]+", " ", title)
+
+    return " ".join(title.split()).strip()
+
+
+def detect_movie_language(title):
+    text = str(title or "").casefold()
+
+    languages = [
+        ("Kannada", r"\bkannada\b|ಕನ್ನಡ"),
+        ("Telugu", r"\btelugu\b|తెలుగు|ತೆಲುಗು"),
+        ("Tamil", r"\btamil\b|தமிழ்|தமிழு"),
+        ("Hindi", r"\bhindi\b|हिंदी|हिन्दी"),
+        ("Malayalam", r"\bmalayalam\b|മലയാളം"),
+        ("Marathi", r"\bmarathi\b|मराठी"),
+        ("English", r"\benglish\b|ಇಂಗ್ಲಿಷ್"),
+        ("Bengali", r"\bbengali\b|বাংলা"),
+        ("Punjabi", r"\bpunjabi\b|ਪੰਜਾਬੀ"),
+        ("Gujarati", r"\bgujarati\b|ગુજરાતી"),
+        ("Urdu", r"\burdu\b|اردو")
+    ]
+
+    for language, pattern in languages:
+        if re.search(pattern, text, re.IGNORECASE):
+            return language
+
+    return "Unknown"
+
+
+def detect_movie_year(title):
+    match = re.search(
+        r"\b(19\d{2}|20\d{2})\b",
+        str(title or "")
+    )
+
+    return match.group(1) if match else "Year N/A"
+
+
+def format_file_size(size):
+    try:
+        size = int(size)
+    except (TypeError, ValueError):
+        return "Size N/A"
+
+    if size <= 0:
+        return "Size N/A"
+
+    if size >= 1024 ** 3:
+        return f"{size / (1024 ** 3):.1f} GB"
+
+    return f"{size / (1024 ** 2):.0f} MB"
+
+
+def make_movie_button_title(title):
+    parts = str(title or "Movie").rsplit(" | ", 3)
+
+    if len(parts) == 4:
+        movie_name, language, year, file_size = parts
+    else:
+        movie_name = str(title or "Movie")
+        language = detect_movie_language(movie_name)
+        year = detect_movie_year(movie_name)
+        file_size = "Size N/A"
+
+    movie_name = clean_movie_name(movie_name)
+
+    suffix = f" | {language} | {year} | {file_size}"
+    available_name_length = max(
+        1,
+        64 - len("🎬 ") - len(suffix)
+    )
+
+    return f"🎬 {movie_name[:available_name_length]}{suffix}"
+
+
 # ---------------- SUPABASE ----------------
 
 SUPABASE_TABLE = f"{SUPABASE_URL}/rest/v1/movies"
@@ -191,56 +323,61 @@ def save_movie(title, file_id, file_type):
         return False
 
 
-# ---------------- MOVIE SEARCH ----------------
-
 def search_movies(query):
-    query = query.strip()
+    search_name = normalize_movie_text(query)
 
-    # ಕನಿಷ್ಠ 3 ಅಕ್ಷರ ಇರಬೇಕು
-    clean_query = re.sub(r"\s+", "", query)
-
-    if len(clean_query) < 3:
-        logging.info("Search ignored: query too short")
+    if not search_name:
+        logging.info("Search ignored: empty query")
         return []
 
-    search_words = re.findall(r"\w+", query.casefold())
-
-    if not search_words:
-        return []
-
-    # ಉದ್ದವಾದ ಪದವನ್ನು Supabaseನಲ್ಲಿ ಹುಡುಕು
-    search_word = max(search_words, key=len)
+    matched_movies = []
+    page_size = 1000
+    offset = 0
 
     try:
-        response = requests.get(
-            SUPABASE_TABLE,
-            headers=SUPABASE_HEADERS,
-            params={
-                "select": "movie_key,title,file_id,file_type",
-                "title": f"ilike.*{search_word}*",
-                "order": "created_at.desc",
-                "limit": 100
-            },
-            timeout=20
-        )
-
-        response.raise_for_status()
-        results = response.json()
-
-        matched_movies = []
-
-        for movie in results:
-            title = movie.get("title", "").casefold()
-
-            normalized_title = " ".join(
-                re.findall(r"\w+", title)
+        while True:
+            response = requests.get(
+                SUPABASE_TABLE,
+                headers={
+                    **SUPABASE_HEADERS,
+                    "Range-Unit": "items",
+                    "Range": f"{offset}-{offset + page_size - 1}"
+                },
+                params={
+                    "select": "movie_key,title,file_id,file_type",
+                    "order": "created_at.desc",
+                    "limit": page_size
+                },
+                timeout=20
             )
 
-            if all(
-                word in normalized_title
-                for word in search_words
-            ):
-                matched_movies.append(movie)
+            response.raise_for_status()
+            results = response.json()
+
+            for movie in results:
+                stored_title = str(movie.get("title", ""))
+
+                original_name = stored_title.split(" | ", 1)[0].strip()
+
+                # Extract only the actual movie name
+                movie_name = clean_movie_name(original_name)
+
+                normalized_title = normalize_movie_text(movie_name)
+
+                # Full movie name must match exactly
+                if normalized_title == search_name:
+                    matched_movies.append(movie)
+
+            if len(results) < page_size:
+                break
+
+            offset += page_size
+
+        logging.info(
+            "FULL NAME SEARCH: query=%s matches=%s",
+            query,
+            len(matched_movies)
+        )
 
         return matched_movies
 
@@ -281,34 +418,57 @@ def receive_channel_movie(message):
     channel_id = str(message.chat.id)
 
     if CHANNEL_IDS and channel_id not in CHANNEL_IDS:
+        logging.warning(
+            "Channel ignored: received=%s configured=%s",
+            channel_id,
+            CHANNEL_IDS
+        )
         return
 
     file_id = None
     file_type = None
     file_name = None
+    file_size = None
 
     if message.video:
         file_id = message.video.file_id
         file_type = "video"
+        file_size = message.video.file_size
+        file_name = getattr(message.video, "file_name", None)
 
     elif message.document:
         file_id = message.document.file_id
         file_type = "document"
         file_name = message.document.file_name
+        file_size = message.document.file_size
 
     elif message.audio:
         file_id = message.audio.file_id
         file_type = "audio"
         file_name = message.audio.file_name
+        file_size = message.audio.file_size
 
     elif message.animation:
         file_id = message.animation.file_id
         file_type = "animation"
+        file_size = message.animation.file_size
 
     if not file_id:
+        logging.warning("Channel post has no supported file")
         return
 
-    title = message.caption or file_name or "Movie"
+    # Keep the original uploaded filename
+    original_title = file_name or message.caption or "Movie"
+
+    language = detect_movie_language(original_title)
+    year = detect_movie_year(original_title)
+    size_text = format_file_size(file_size)
+
+    # Store display information without changing original filename
+    title = (
+        f"{original_title} | {language} | "
+        f"{year} | {size_text}"
+    )
 
     if save_movie(title, file_id, file_type):
         logging.info("Channel movie indexed: %s", title)
@@ -316,13 +476,16 @@ def receive_channel_movie(message):
 
 # ---------------- MOVIE BUTTONS ----------------
 
+HOW_TO_URL = "https://t.me/+d7zXcVyVpycyZGZl"
+
+
 def make_movie_keyboard(movies):
     keyboard = InlineKeyboardMarkup()
 
     keyboard.add(
         InlineKeyboardButton(
             text="▶ How to download movies🤔",
-            url="https://t.me/+d7zXcVyVpycyZGZl",
+            url=HOW_TO_URL,
             style="primary"
         )
     )
@@ -334,11 +497,14 @@ def make_movie_keyboard(movies):
         if not movie_key:
             continue
 
-        url = f"https://t.me/{BOT_USERNAME}?start=m_{movie_key}"
+        url = (
+            f"https://t.me/{BOT_USERNAME}"
+            f"?start=m_{movie_key}"
+        )
 
         keyboard.add(
             InlineKeyboardButton(
-                text=f"🎬 {title[:55]}",
+                text=make_movie_button_title(title),
                 url=url,
                 style="success"
             )
@@ -360,7 +526,7 @@ def make_movie_keyboard(movies):
 def group_movie_search(message):
     query = message.text.strip()
 
-    if not query:
+    if len(normalize_movie_text(query).replace(" ", "")) < 3:
         return
 
     movies = search_movies(query)
@@ -411,7 +577,7 @@ def group_movie_search(message):
 def private_movie_search(message):
     query = message.text.strip()
 
-    if not query:
+    if len(normalize_movie_text(query).replace(" ", "")) < 3:
         return
 
     movies = search_movies(query)
@@ -589,7 +755,8 @@ WEBHOOK_SECRET = hashlib.sha256(
 )
 def telegram_webhook():
     supplied_secret = request.headers.get(
-        "X-Telegram-Bot-Api-Secret-Token", ""
+        "X-Telegram-Bot-Api-Secret-Token",
+        ""
     )
 
     if supplied_secret != WEBHOOK_SECRET:
