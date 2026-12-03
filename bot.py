@@ -6,7 +6,6 @@ import logging
 import threading
 import requests
 import html
-import io
 from urllib.parse import quote
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
@@ -60,7 +59,7 @@ retry_config = Retry(
 adapter = HTTPAdapter(max_retries=retry_config)
 HTTP.mount("https://", adapter)
 HTTP.mount("http://", adapter)
-HTTP.headers.update({"User-Agent": "MovieBot/1.0 (licensed-public-domain-search)"})
+HTTP.headers.update({"User-Agent": "MovieBot/1.0"})
 
 # ---------------- AUTO DELETE ----------------
 
@@ -305,170 +304,12 @@ def get_movie(movie_key):
         return None
 
 
-# ---------------- LEGAL INTERNET ARCHIVE SEARCH ----------------
-# Only items with Public Domain, CC0, CC BY or CC BY-SA rights are included.
-# This does not search private Telegram channels or extract OTT streams.
-
-ARCHIVE_SEARCH_URL = "https://archive.org/advancedsearch.php"
-ARCHIVE_METADATA_URL = "https://archive.org/metadata/"
-MAX_ARCHIVE_FILE_BYTES = 48 * 1024 * 1024
-
-ALLOWED_LICENSE_MARKERS = (
-    "publicdomain",
-    "public domain",
-    "creativecommons.org/publicdomain",
-    "creativecommons.org/licenses/zero/1.0",
-    "creativecommons.org/licenses/by/",
-    "creativecommons.org/licenses/by-sa/",
-    "creativecommons.org/licenses/by/4.0",
-    "creativecommons.org/licenses/by-sa/4.0",
-)
-
-
-def archive_is_allowed(metadata):
-    license_url = str(metadata.get("licenseurl", "")).casefold()
-    rights = str(metadata.get("rights", "")).casefold()
-    license_text = license_url + " " + rights
-    return any(marker in license_text for marker in ALLOWED_LICENSE_MARKERS)
-
-
-def get_archive_metadata(identifier):
-    try:
-        response = HTTP.get(
-            ARCHIVE_METADATA_URL + quote(identifier, safe=""),
-            timeout=(12, 30),
-        )
-        response.raise_for_status()
-        data = response.json()
-        if not isinstance(data, dict) or not isinstance(data.get("metadata"), dict):
-            return None
-        return data
-    except requests.exceptions.SSLError:
-        logging.exception("Internet Archive SSL error for %s", identifier)
-        return None
-    except requests.exceptions.RequestException:
-        logging.exception("Internet Archive request failed for %s", identifier)
-        return None
-    except Exception:
-        logging.exception("Internet Archive metadata error for %s", identifier)
-        return None
-
-
-def choose_archive_video_file(files):
-    candidates = []
-    for item in files or []:
-        name = item.get("name", "")
-        fmt = str(item.get("format", "")).casefold()
-        if not name or name.endswith(("_thumb.jpg", "_files.xml")):
-            continue
-        if not name.casefold().endswith((".mp4", ".m4v", ".mpeg", ".mpg", ".avi", ".mov")):
-            continue
-        try:
-            size = int(item.get("size", 0))
-        except (TypeError, ValueError):
-            continue
-        if size <= 0 or size > MAX_ARCHIVE_FILE_BYTES:
-            continue
-        candidates.append((size, name, fmt))
-
-    if not candidates:
-        return None
-    # Prefer MP4 and then the smallest eligible downloadable file.
-    candidates.sort(key=lambda x: (not x[1].casefold().endswith(".mp4"), x[0]))
-    return candidates[0][1]
-
-
-def archive_search_movies(query, limit=8):
-    query = query.strip()
-    if len(re.sub(r"\s+", "", query)) < 3:
-        return []
-
-    safe_words = re.findall(r"[\w]+", query.casefold())
-    if not safe_words:
-        return []
-
-    # Use several query forms so a single strict phrase does not hide results.
-    phrase = " ".join(safe_words)
-    queries = [
-        f'mediatype:movies AND title:"{phrase}"',
-        "mediatype:movies AND " + " AND ".join(f"title:{word}" for word in safe_words),
-        f'mediatype:movies AND title:({phrase})',
-    ]
-
-    found = []
-    seen = set()
-
-    for archive_query in queries:
-        try:
-            response = HTTP.get(
-                ARCHIVE_SEARCH_URL,
-                params=[
-                    ("q", archive_query),
-                    ("fl[]", "identifier"),
-                    ("fl[]", "title"),
-                    ("rows", "30"),
-                    ("page", "1"),
-                    ("output", "json"),
-                ],
-                timeout=(12, 35),
-            )
-            response.raise_for_status()
-            payload = response.json()
-            docs = payload.get("response", {}).get("docs", [])
-        except requests.exceptions.SSLError:
-            logging.exception("Internet Archive search SSL error")
-            continue
-        except requests.exceptions.RequestException:
-            logging.exception("Internet Archive search request failed")
-            continue
-        except Exception:
-            logging.exception("Internet Archive search response error")
-            continue
-
-        for doc in docs:
-            identifier = doc.get("identifier")
-            if not identifier or identifier in seen:
-                continue
-            seen.add(identifier)
-
-            archive_item = get_archive_metadata(identifier)
-            if not archive_item:
-                continue
-
-            metadata = archive_item.get("metadata", {})
-            if not archive_is_allowed(metadata):
-                continue
-
-            video_file = choose_archive_video_file(archive_item.get("files", []))
-            if not video_file:
-                continue
-
-            title = str(metadata.get("title") or doc.get("title") or identifier)
-            found.append({
-                "identifier": identifier,
-                "title": title[:80],
-                "filename": video_file,
-            })
-            if len(found) >= limit:
-                return found
-
-    return found
-
-
-def make_archive_start_payload(identifier):
-    # Telegram start payload supports up to 64 characters.
-    payload = "a_" + identifier
-    if len(payload) <= 64 and re.fullmatch(r"[A-Za-z0-9_-]+", payload):
-        return payload
-    return None
-
-
 # ---------------- MOVIE BUTTONS ----------------
 
 HOW_TO_URL = "https://t.me/+d7zXcVyVpycyZGZl"
 
 
-def make_movie_keyboard(movies, archive_movies=None):
+def make_movie_keyboard(movies):
     keyboard = InlineKeyboardMarkup()
     keyboard.add(
         InlineKeyboardButton(
@@ -479,7 +320,6 @@ def make_movie_keyboard(movies, archive_movies=None):
     )
 
     for movie in movies:
-        title = movie.get("title", "Movie")
         movie_key = movie.get("movie_key")
         if not movie_key:
             continue
@@ -492,40 +332,18 @@ def make_movie_keyboard(movies, archive_movies=None):
             )
         )
 
-    for movie in archive_movies or []:
-        payload = make_archive_start_payload(movie["identifier"])
-        if not payload:
-            logging.warning("Archive identifier too long for Telegram start payload")
-            continue
-        url = f"https://t.me/{BOT_USERNAME}?start={payload}"
-        keyboard.add(
-            InlineKeyboardButton(
-                text=f"🎞️ {movie['title'][:55]}",
-                url=url,
-                style="success",
-            )
-        )
-
     return keyboard
 
 
 def search_all_movies(query):
-    channel_movies = search_movies(query)
-    if channel_movies is None:
-        logging.warning("Supabase search failed; trying licensed Archive search")
-        channel_movies = []
-
-    if channel_movies:
-        return channel_movies, []
-
-    archive_movies = archive_search_movies(query)
-    return [], archive_movies
+    movies = search_movies(query)
+    return movies if movies else []
 
 
 def send_search_results(chat_id, message, query, group=False):
-    movies, archive_movies = search_all_movies(query)
+    movies = search_all_movies(query)
 
-    if not movies and not archive_movies:
+    if not movies:
         text = (
             "🎬 This movie is currently unavailable. I will update you if I find it. Please wait.\n\n"
             "🎬 ಈ ಮೂವಿ ಸದ್ಯಕ್ಕೆ ಲಭ್ಯವಿಲ್ಲ. ಸಿಕ್ಕಿದರೆ ಅಪ್‌ಡೇಟ್ ಮಾಡುತ್ತೇನೆ. ದಯವಿಟ್ಟು ಕಾಯಿರಿ."
@@ -536,7 +354,7 @@ def send_search_results(chat_id, message, query, group=False):
             send_auto_delete_message(chat_id, text)
         return
 
-    keyboard = make_movie_keyboard(movies, archive_movies)
+    keyboard = make_movie_keyboard(movies)
     if not keyboard.keyboard:
         text = "❌ Movie ಸಿಗಲಿಲ್ಲ."
         if group:
@@ -545,11 +363,9 @@ def send_search_results(chat_id, message, query, group=False):
             send_auto_delete_message(chat_id, text)
         return
 
-    total = len(movies) + len(archive_movies)
     result_text = (
-        f"🎬 {total} Movie result(s) ಸಿಕ್ಕಿವೆ.\n"
-        "ನಿಮಗೆ ಬೇಕಾದ Movie ಬಟನ್ ಒತ್ತಿ.\n\n"
-        "ಗಮನಿಸಿ: Archive ಫಲಿತಾಂಶಗಳು Public Domain ಅಥವಾ ಮುಕ್ತ ಪರವಾನಗಿ ಇರುವ ಫೈಲ್‌ಗಳು ಮಾತ್ರ."
+        f"🎬 {len(movies)} Movie result(s) ಸಿಕ್ಕಿವೆ.\n"
+        "ನಿಮಗೆ ಬೇಕಾದ Movie ಬಟನ್ ಒತ್ತಿ."
     )
     if group:
         send_group_reply(
@@ -686,6 +502,7 @@ def send_movie(chat_id, movie_key):
         InlineKeyboardButton(
             "🤝 Share Group Link 🔁",
             url="https://t.me/share/url?url=https%3A%2F%2Ft.me%2F%2BlHDgsmPc3LkwYjFl&text=Join%20movies%20group",
+            style="success",
         ),
     )
 
@@ -705,82 +522,6 @@ def send_movie(chat_id, movie_key):
         bot.send_message(chat_id, "ಫೈಲ್ ಕಳುಹಿಸಲು ಆಗಲಿಲ್ಲ. ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.")
 
 
-def send_archive_movie(chat_id, identifier):
-    archive_item = get_archive_metadata(identifier)
-    if not archive_item:
-        bot.send_message(
-            chat_id,
-            "Archive ಫೈಲ್ ಈಗ ಲಭ್ಯವಿಲ್ಲ. ಸ್ವಲ್ಪ ಸಮಯದ ನಂತರ ಪ್ರಯತ್ನಿಸಿ.\n\n"
-            "Archive file is temporarily unavailable. Please try again later.",
-        )
-        return
-
-    metadata = archive_item.get("metadata", {})
-    if not archive_is_allowed(metadata):
-        bot.send_message(chat_id, "ಈ ಫೈಲ್‌ಗೆ ಮರುಹಂಚಿಕೆ ಪರವಾನಗಿ ದೃಢಪಟ್ಟಿಲ್ಲ.")
-        return
-
-    filename = choose_archive_video_file(archive_item.get("files", []))
-    if not filename:
-        bot.send_message(chat_id, "ಅನುಮತಿ ಇರುವ, ಕಳುಹಿಸಬಹುದಾದ ವೀಡಿಯೊ ಫೈಲ್ ಸಿಗಲಿಲ್ಲ.")
-        return
-
-    file_url = (
-        f"https://archive.org/download/{quote(identifier, safe='')}/"
-        f"{quote(filename, safe='')}"
-    )
-
-    try:
-        response = HTTP.get(file_url, stream=True, timeout=(15, 90))
-        response.raise_for_status()
-
-        content_length = response.headers.get("Content-Length")
-        if content_length and int(content_length) > MAX_ARCHIVE_FILE_BYTES:
-            bot.send_message(chat_id, "ಈ ಫೈಲ್ Telegram ಮೂಲಕ ಕಳುಹಿಸಲು ತುಂಬಾ ದೊಡ್ಡದಾಗಿದೆ.")
-            return
-
-        buffer = io.BytesIO()
-        total = 0
-        for chunk in response.iter_content(chunk_size=1024 * 256):
-            if not chunk:
-                continue
-            total += len(chunk)
-            if total > MAX_ARCHIVE_FILE_BYTES:
-                bot.send_message(chat_id, "ಈ ಫೈಲ್ Telegram ಮೂಲಕ ಕಳುಹಿಸಲು ತುಂಬಾ ದೊಡ್ಡದಾಗಿದೆ.")
-                return
-            buffer.write(chunk)
-
-        if total == 0:
-            bot.send_message(chat_id, "ಫೈಲ್ ಖಾಲಿಯಾಗಿದೆ ಅಥವಾ ಡೌನ್‌ಲೋಡ್ ಆಗಲಿಲ್ಲ.")
-            return
-
-        buffer.seek(0)
-        buffer.name = os.path.basename(filename) or "movie.mp4"
-
-        caption = (
-            "📚 Internet Archive – Public Domain / Openly Licensed\n\n"
-            "ಈ ಫೈಲ್‌ನ ಹಕ್ಕು/ಪರವಾನಗಿ ವಿವರಗಳನ್ನು Archive ದಾಖಲೆಯಿಂದ ಪರಿಶೀಲಿಸಲಾಗಿದೆ.\n"
-            "The file is from an openly licensed Archive item."
-        )
-
-        sent = bot.send_document(chat_id, buffer, caption=caption)
-        delete_message_later(sent.chat.id, sent.message_id, notify_chat_id=chat_id)
-
-    except requests.exceptions.SSLError:
-        logging.exception("Archive download SSL error: %s", identifier)
-        bot.send_message(chat_id, "Archive ಸಂಪರ್ಕದಲ್ಲಿ SSL ದೋಷ ಬಂದಿದೆ. ಸ್ವಲ್ಪ ಸಮಯದ ನಂತರ ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.")
-    except requests.exceptions.RequestException:
-        logging.exception("Archive download failed: %s", identifier)
-        bot.send_message(chat_id, "Archive ಫೈಲ್ ಡೌನ್‌ಲೋಡ್ ಆಗಲಿಲ್ಲ. ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.")
-    except Exception:
-        logging.exception("Archive file send failed: %s", identifier)
-        bot.send_message(chat_id, "ಫೈಲ್ ಕಳುಹಿಸಲು ಆಗಲಿಲ್ಲ. ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.")
-    finally:
-        try:
-            response.close()
-        except Exception:
-            pass
-
 
 # ---------------- START COMMAND ----------------
 
@@ -791,13 +532,6 @@ def start_command(message):
         payload = parts[1].strip()
         if payload.startswith("m_"):
             send_movie(message.chat.id, payload[2:])
-            return
-        if payload.startswith("a_"):
-            identifier = payload[2:]
-            if re.fullmatch(r"[A-Za-z0-9_-]{1,62}", identifier):
-                send_archive_movie(message.chat.id, identifier)
-            else:
-                bot.send_message(message.chat.id, "Invalid Archive item.")
             return
 
     bot.send_message(
