@@ -1018,15 +1018,15 @@ def send_movie(chat_id, movie_key):
 
     keyboard.add(
         InlineKeyboardButton(
-            "📢  New Movie Channel Join",
+            "🎦 New Movie Channel Join",
             url="https://t.me/+95rFGvWeWeUxYzU9",
         ),
         InlineKeyboardButton(
-            "📢 New Latest Movies",
+            "🎦 New Latest Movies",
             url="https://t.me/+d07mN9MUE_04OGQ1",
         ),
         InlineKeyboardButton(
-            "📢 Videos Channel",
+            "📹 Videos Channel",
             url="https://t.me/+Ed-2z4Hs8thmMDll",
         ),
         InlineKeyboardButton(
