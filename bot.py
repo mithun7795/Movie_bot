@@ -22,7 +22,10 @@ BOT_USERNAME = os.getenv("BOT_USERNAME", "Search_48hours_bot").lstrip("@")
 SUPABASE_URL = os.getenv("SUPABASE_URL", "").rstrip("/")
 SUPABASE_KEY = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "")
 
-raw_channels = os.getenv("CHANNEL_IDS", "") + "," + os.getenv("CHANNEL_ID", "")
+raw_channels = (
+    os.getenv("CHANNEL_IDS", "") + "," +
+    os.getenv("CHANNEL_ID", "")
+)
 CHANNEL_IDS = {
     item.strip()
     for item in re.split(r"[,;\s]+", raw_channels)
@@ -145,16 +148,20 @@ def normalize_movie_text(text):
 def clean_movie_name(title):
     """Remove uploader prefix, extension and common release metadata."""
     title = str(title or "Movie").strip()
+    # Titles stored by this bot may already contain display metadata.
     title = title.split(" | ", 1)[0].strip()
-    title = re.sub(r"^@[^\s_]+[\_-]+", "", title, flags=re.IGNORECASE)
+    # Remove prefixes such as @newrockers1_ without touching the movie name.
+    title = re.sub(r"^@[^\s_]+[_-]+", "", title, flags=re.IGNORECASE)
     title = re.sub(r"\.(mp4|mkv|avi|mov|m4v|mpeg|mpg|wmv|webm)$", "", title, flags=re.IGNORECASE)
     title = title.replace("_", " ").replace("-", " ")
+    # Remove a year and the release details that commonly follow it.
     title = re.sub(r"\b(?:19|20)\d{2}\b.*$", "", title)
+    # Remove known language/quality suffixes when no year was present.
     title = re.sub(
         r"\b(?:kannada|kan|ಕನ್ನಡ|tamil|தமிழ்|telugu|తెలుగు|hindi|ಹಿಂದಿ|malayalam|മലയാളം|english|dual audio|proper|hdrip|webrip|web dl|bluray|brrip|dvdrip|480p|720p|1080p|2160p|4k)\b.*$",
         "", title, flags=re.IGNORECASE
     )
-    title = re.sub(r"[\[\]\(){}]", " ", title)
+    title = re.sub(r"[\[\](){}]", " ", title)
     title = re.sub(r"\s+", " ", title).strip(" ._-|")
     return title or "Movie"
 
@@ -197,6 +204,7 @@ def make_movie_button_title(movie):
     year = parts[2] if len(parts) > 2 else detect_year(parts[0])
     size = parts[3] if len(parts) > 3 else "Size N/A"
     label = f"🎬 {movie_name} | {language} | {year} | {size}"
+    # Telegram inline keyboard button text limit is 64 characters.
     return label[:64]
 
 
@@ -215,10 +223,10 @@ def save_movie(title, file_id, file_type):
             timeout=(10, 25),
         )
         response.raise_for_status()
-        logging.info("MOVIE SAVED TO SUPABASE: %s", title)
+        logging.info("Movie saved: %s", title)
         return True
     except Exception:
-        logging.exception("SUPABASE SAVE FAILED for title=%s", title)
+        logging.exception("Supabase save failed")
         return False
 
 
@@ -229,6 +237,8 @@ def search_movies(query):
         logging.info("Search ignored: query too short")
         return []
 
+    # Search broadly in Supabase, then compare the cleaned full movie title.
+    # This prevents a short title such as 'Akka' matching 'Akka Thangi'.
     search_words = normalized_query.split()
     search_word = max(search_words, key=len)
     matched_movies = []
@@ -378,19 +388,7 @@ def send_search_results(chat_id, message, query, group=False):
 @bot.channel_post_handler(content_types=["video", "document", "audio", "animation"])
 def receive_channel_movie(message):
     channel_id = str(message.chat.id)
-    logging.info(
-        "CHANNEL POST RECEIVED: channel_id=%s message_id=%s content_type=%s",
-        channel_id,
-        message.message_id,
-        getattr(message, "content_type", "unknown"),
-    )
-
     if CHANNEL_IDS and channel_id not in CHANNEL_IDS:
-        logging.warning(
-            "CHANNEL POST IGNORED: channel_id=%s is not in configured CHANNEL_IDS=%s",
-            channel_id,
-            sorted(CHANNEL_IDS),
-        )
         return
 
     file_id = None
@@ -420,7 +418,6 @@ def receive_channel_movie(message):
         file_size = getattr(message.animation, "file_size", None)
 
     if not file_id:
-        logging.warning("CHANNEL POST HAS NO SUPPORTED FILE: channel_id=%s", channel_id)
         return
 
     source_title = message.caption or file_name or "Movie"
@@ -431,9 +428,7 @@ def receive_channel_movie(message):
     stored_title = f"{movie_name} | {language} | {year} | {size_label}"
 
     if save_movie(stored_title, file_id, file_type):
-        logging.info("CHANNEL MOVIE INDEXED SUCCESSFULLY: %s", stored_title)
-    else:
-        logging.error("CHANNEL MOVIE NOT INDEXED: %s", stored_title)
+        logging.info("Channel movie indexed: %s", stored_title)
 
 
 # ---------------- GROUP SEARCH ----------------
@@ -527,6 +522,7 @@ def send_movie(chat_id, movie_key):
         bot.send_message(chat_id, "ಫೈಲ್ ಕಳುಹಿಸಲು ಆಗಲಿಲ್ಲ. ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.")
 
 
+
 # ---------------- START COMMAND ----------------
 
 @bot.message_handler(commands=["start"])
@@ -579,7 +575,7 @@ if RENDER_URL:
         bot.set_webhook(
             url=f"{RENDER_URL}/telegram/{WEBHOOK_SECRET}",
             secret_token=WEBHOOK_SECRET,
-            allowed_updates=["message", "channel_post", "edited_channel_post", "callback_query"],
+            allowed_updates=["message", "channel_post", "callback_query"],
         )
         logging.info("Telegram webhook registered")
     except Exception:
