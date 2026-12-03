@@ -1,3 +1,4 @@
+
 import os
 import re
 import secrets
@@ -245,7 +246,7 @@ def clean_movie_name(title):
     title = title.replace("_", " ").replace("-", " ")
 
     title = re.sub(
-        r"\b(?:19|20)\d{2}\b.*$",
+        r"(?<!\d)(?:19|20)\d{2}(?!\d).*$",
         "",
         title,
     )
@@ -324,7 +325,10 @@ def detect_language(title):
 
 
 def detect_year(title):
-    match = re.search(r"\b(?:19|20)\d{2}\b", str(title))
+    match = re.search(
+        r"(?<!\d)(?:19|20)\d{2}(?!\d)",
+        str(title or "")
+    )
     return match.group(0) if match else "Year N/A"
 
 
