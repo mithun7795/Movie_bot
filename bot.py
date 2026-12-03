@@ -1,4 +1,3 @@
-
 import os
 import re
 import secrets
@@ -219,10 +218,6 @@ def normalize_movie_text(text):
         re.findall(r"[\w]+", text, flags=re.UNICODE)
     )
 
-    return " ".join(
-        re.findall(r"[\w]+", text, flags=re.UNICODE)
-    )
-
 
 def canonical_search_text(text):
     return normalize_movie_text(text)
@@ -422,11 +417,6 @@ def make_movie_button_title(movie):
         else detect_language(parts[0])
     )
 
-    language = LANGUAGE_DISPLAY_NAMES.get(
-        language,
-        language,
-    )
-
     year = (
         parts[2]
         if len(parts) > 2
@@ -435,13 +425,15 @@ def make_movie_button_title(movie):
 
     size = parts[3] if len(parts) > 3 else "Size N/A"
 
-    label = f"🎬 {movie_name} | {language} | {year} | {size}"
+    # Display order: Movie Name | Year | Language | Size
+    # Language stays in English.
+    label = f"🎬 {movie_name} | {year} | {language} | {size}"
 
     if len(label) > 64:
-        fixed = f"🎬 | {language} | {year} | {size}"
+        fixed = f"🎬 | {year} | {language} | {size}"
         available = max(1, 64 - len(fixed))
         movie_name = movie_name[:available]
-        label = f"🎬 {movie_name} | {language} | {year} | {size}"
+        label = f"🎬 {movie_name} | {year} | {language} | {size}"
 
     return label[:64]
 
