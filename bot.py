@@ -182,7 +182,7 @@ def clean_movie_name(title):
     title = title.split(" | ", 1)[0].strip()
 
     title = re.sub(
-        r"^@[^\s_]+[_-]+",
+        r"^@[^\s_]+[\_-]+",
         "",
         title,
         flags=re.IGNORECASE
@@ -206,7 +206,7 @@ def clean_movie_name(title):
         flags=re.IGNORECASE
     )
 
-    title = re.sub(r"[\[\](){}]", " ", title)
+    title = re.sub(r"[\[\]\(){}]", " ", title)
     title = re.sub(r"\s+", " ", title).strip(" ._-|")
 
     return title or "Movie"
@@ -633,12 +633,38 @@ def send_movie(chat_id, movie_key):
 
     try:
         if file_type == "video":
-            sent = bot.send_video(
-                chat_id,
-                file_id,
-                caption=file_caption,
-                reply_markup=keyboard
+            # Use thumbnail.jpg from the same folder as bot.py.
+            thumbnail_path = os.path.join(
+                os.path.dirname(os.path.abspath(__file__)),
+                "thumbnail.jpg"
             )
+
+            if os.path.isfile(thumbnail_path):
+                try:
+                    with open(thumbnail_path, "rb") as thumbnail:
+                        sent = bot.send_video(
+                            chat_id,
+                            file_id,
+                            caption=file_caption,
+                            reply_markup=keyboard,
+                            thumbnail=thumbnail
+                        )
+                except Exception:
+                    logging.exception("Thumbnail sending failed; sending video without thumbnail")
+                    sent = bot.send_video(
+                        chat_id,
+                        file_id,
+                        caption=file_caption,
+                        reply_markup=keyboard
+                    )
+            else:
+                logging.warning("thumbnail.jpg not found; sending video without thumbnail")
+                sent = bot.send_video(
+                    chat_id,
+                    file_id,
+                    caption=file_caption,
+                    reply_markup=keyboard
+                )
 
         elif file_type == "audio":
             sent = bot.send_audio(
