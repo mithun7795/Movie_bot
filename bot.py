@@ -214,7 +214,10 @@ if not SUPABASE_KEY.startswith("sb_secret_"):
 def normalize_movie_text(text):
     text = unicodedata.normalize("NFKC", str(text or ""))
     text = text.casefold()
-    text = text.replace("_", " ").replace("-", " ")
+
+    return " ".join(
+        re.findall(r"[\w]+", text, flags=re.UNICODE)
+    )
 
     return " ".join(
         re.findall(r"[\w]+", text, flags=re.UNICODE)
