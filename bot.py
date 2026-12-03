@@ -508,7 +508,8 @@ def send_movie(chat_id, movie_key):
 
     try:
         if file_type == "video":
-            sent = bot.send_video(chat_id, file_id, caption=file_caption, reply_markup=keyboard)
+            # Send as a document so Telegram displays a generic file icon, not a video thumbnail.
+            sent = bot.send_document(chat_id, file_id, caption=file_caption, reply_markup=keyboard)
         elif file_type == "audio":
             sent = bot.send_audio(chat_id, file_id, caption=file_caption, reply_markup=keyboard)
         elif file_type == "animation":
