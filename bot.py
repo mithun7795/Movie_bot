@@ -1,3 +1,4 @@
+
 import os
 import re
 import secrets
@@ -6,7 +7,6 @@ import logging
 import threading
 import requests
 import html
-import difflib
 import unicodedata
 from collections import OrderedDict
 
@@ -78,7 +78,6 @@ HTTP.headers.update({"User-Agent": "MovieBot/1.0"})
 
 MOVIES_PER_PAGE = 7
 
-# Search results are cached while users move between pages.
 SEARCH_CACHE = OrderedDict()
 SEARCH_CACHE_LOCK = threading.Lock()
 MAX_SEARCH_CACHE = 500
@@ -314,19 +313,46 @@ def get_title_aliases(title):
 # ---------------- LANGUAGE / YEAR ----------------
 
 LANGUAGE_PATTERNS = [
-    ("Kannada", r"kannada|\bkan\b|ಕನ್ನಡ"),
+    ("Kannada", r"kannada|kannad|\bkan\b|ಕನ್ನಡ"),
     ("Tamil", r"tamil|தமிழ்"),
     ("Telugu", r"telugu|తెలుగు"),
-    ("Hindi", r"hindi|ಹಿಂದಿ"),
+    ("Hindi", r"hindi|ಹಿಂದಿ|हिन्दी|हिंदी"),
     ("Malayalam", r"malayalam|മലയാളം"),
     ("English", r"english"),
 ]
 
+LANGUAGE_DISPLAY_NAMES = {
+    "Kannada": "ಕನ್ನಡ",
+    "Tamil": "ತಮಿಳು",
+    "Telugu": "ತೆಲುಗು",
+    "Hindi": "ಹಿಂದಿ",
+    "Malayalam": "ಮಲಯಾಳಂ",
+    "English": "ಇಂಗ್ಲಿಷ್",
+}
+
 
 def detect_language(title):
+    text = str(title or "")
+
     for language, pattern in LANGUAGE_PATTERNS:
-        if re.search(pattern, str(title), flags=re.IGNORECASE):
+        if re.search(pattern, text, flags=re.IGNORECASE):
             return language
+
+    # Detect language from its original script when available.
+    if re.search(r"[\u0C80-\u0CFF]", text):
+        return "Kannada"
+
+    if re.search(r"[\u0B80-\u0BFF]", text):
+        return "Tamil"
+
+    if re.search(r"[\u0C00-\u0C7F]", text):
+        return "Telugu"
+
+    if re.search(r"[\u0D00-\u0D7F]", text):
+        return "Malayalam"
+
+    if re.search(r"[\u0900-\u097F]", text):
+        return "Hindi"
 
     return "Language N/A"
 
@@ -377,31 +403,18 @@ def parse_search_query(query):
     return text, year, language
 
 
+# STRICT MATCH: NO FUZZY SPELLING MATCHING
+
 def get_search_match_level(query_name, stored_title):
     query_name = canonical_search_text(query_name)
 
     if not query_name:
         return 0
 
-    query_words = query_name.split()
+    aliases = get_title_aliases(stored_title)
 
-    for alias in get_title_aliases(stored_title):
-        if alias == query_name:
-            return 2
-
-        alias_words = alias.split()
-
-        if len(query_words) != len(alias_words):
-            continue
-
-        similarity = difflib.SequenceMatcher(
-            None,
-            query_name,
-            alias,
-        ).ratio()
-
-        if similarity >= 0.90:
-            return 1
+    if query_name in aliases:
+        return 2
 
     return 0
 
@@ -434,6 +447,11 @@ def make_movie_button_title(movie):
         parts[1]
         if len(parts) > 1
         else detect_language(parts[0])
+    )
+
+    language = LANGUAGE_DISPLAY_NAMES.get(
+        language,
+        language,
     )
 
     year = (
@@ -835,11 +853,16 @@ def process_channel_movie(message):
         logging.info("Channel post has no supported file")
         return
 
-    source_title = message.caption or file_name or "Movie"
+    caption = message.caption or ""
+    file_name = file_name or ""
+
+    # Use BOTH caption and original filename for language/year detection.
+    source_title = caption or file_name or "Movie"
+    metadata_text = f"{caption} {file_name}"
 
     movie_name = clean_movie_name(source_title)
-    language = detect_language(source_title)
-    year = detect_year(source_title)
+    language = detect_language(metadata_text)
+    year = detect_year(metadata_text)
     size_label = format_file_size(file_size)
 
     stored_title = (
