@@ -1018,7 +1018,7 @@ def send_movie(chat_id, movie_key):
 
     keyboard.add(
         InlineKeyboardButton(
-            "📢 Private Channel 1",
+            "📢  New Movie Channel Join",
             url="https://t.me/+95rFGvWeWeUxYzU9",
         ),
         InlineKeyboardButton(
