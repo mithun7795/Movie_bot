@@ -221,19 +221,9 @@ def normalize_movie_text(text):
     )
 
 
+# Exact normalization: no spelling substitutions
 def canonical_search_text(text):
-    text = normalize_movie_text(text)
-
-    replacements = {
-        "bandhu": "banthu",
-        "bandhoo": "banthu",
-        "bantu": "banthu",
-    }
-
-    words = text.split()
-    words = [replacements.get(word, word) for word in words]
-
-    return " ".join(words)
+    return normalize_movie_text(text)
 
 
 def clean_movie_name(title):
@@ -264,7 +254,7 @@ def clean_movie_name(title):
     )
 
     title = re.sub(
-        r"\b(?:kannada|kan|tamil|telugu|hindi|malayalam|english|"
+        r"\b(?:kannada|kannad|\bkan\b|tamil|telugu|hindi|malayalam|english|"
         r"dual audio|proper|hdrip|webrip|web dl|bluray|brrip|"
         r"dvdrip|480p|720p|1080p|2160p|4k)\b.*$",
         "",
@@ -338,7 +328,6 @@ def detect_language(title):
         if re.search(pattern, text, flags=re.IGNORECASE):
             return language
 
-    # Detect language from its original script when available.
     if re.search(r"[\u0C80-\u0CFF]", text):
         return "Kannada"
 
@@ -403,10 +392,10 @@ def parse_search_query(query):
     return text, year, language
 
 
-# STRICT MATCH: NO FUZZY SPELLING MATCHING
+# STRICT MATCH: ONLY EXACT NAME MATCHING
 
 def get_search_match_level(query_name, stored_title):
-    query_name = canonical_search_text(query_name)
+    query_name = normalize_movie_text(query_name)
 
     if not query_name:
         return 0
@@ -464,6 +453,13 @@ def make_movie_button_title(movie):
 
     label = f"🎬 {movie_name} | {language} | {year} | {size}"
 
+    # Keep the language/year information visible
+    if len(label) > 64:
+        fixed = f"🎬 | {language} | {year} | {size}"
+        available = max(1, 64 - len(fixed))
+        movie_name = movie_name[:available]
+        label = f"🎬 {movie_name} | {language} | {year} | {size}"
+
     return label[:64]
 
 
@@ -500,7 +496,7 @@ def save_movie(title, file_id, file_type):
 def search_movies(query):
     movie_name, requested_year, requested_language = parse_search_query(query)
 
-    normalized_query = canonical_search_text(movie_name)
+    normalized_query = normalize_movie_text(movie_name)
 
     if len(normalized_query.replace(" ", "")) < 3:
         logging.info("Search ignored: query too short")
@@ -856,7 +852,6 @@ def process_channel_movie(message):
     caption = message.caption or ""
     file_name = file_name or ""
 
-    # Use BOTH caption and original filename for language/year detection.
     source_title = caption or file_name or "Movie"
     metadata_text = f"{caption} {file_name}"
 
