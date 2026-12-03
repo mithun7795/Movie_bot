@@ -1,4 +1,3 @@
-
 import os
 import re
 import secrets
@@ -640,7 +639,7 @@ def make_movie_keyboard(movies, cache_token, page):
     if page < total_pages - 1:
         navigation.append(
             InlineKeyboardButton(
-                text="➡️ Next",
+                text="➡️ Next Page",
                 callback_data=f"page:{cache_token}:{page + 1}",
             )
         )
