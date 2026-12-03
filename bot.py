@@ -1022,11 +1022,11 @@ def send_movie(chat_id, movie_key):
             url="https://t.me/+95rFGvWeWeUxYzU9",
         ),
         InlineKeyboardButton(
-            "📢 Private Channel 2",
+            "📢 New Latest Movies 2",
             url="https://t.me/+d07mN9MUE_04OGQ1",
         ),
         InlineKeyboardButton(
-            "📢 Private Channel 3",
+            "📢 Videos Channel 3",
             url="https://t.me/+Ed-2z4Hs8thmMDll",
         ),
         InlineKeyboardButton(
