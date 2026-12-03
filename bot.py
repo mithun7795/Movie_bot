@@ -1,4 +1,3 @@
-
 import os
 import re
 import secrets
@@ -7,13 +6,13 @@ import logging
 import threading
 import requests
 import html
-import unicodedata
+from urllib.parse import quote
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
 
 import telebot
 from flask import Flask, request
 from telebot.types import InlineKeyboardMarkup, InlineKeyboardButton
-from requests.adapters import HTTPAdapter
-from urllib3.util.retry import Retry
 
 # ---------------- SETTINGS ----------------
 
@@ -27,7 +26,6 @@ raw_channels = (
     os.getenv("CHANNEL_IDS", "") + "," +
     os.getenv("CHANNEL_ID", "")
 )
-
 CHANNEL_IDS = {
     item.strip()
     for item in re.split(r"[,;\s]+", raw_channels)
@@ -36,35 +34,28 @@ CHANNEL_IDS = {
 
 if not BOT_TOKEN:
     raise RuntimeError("BOT_TOKEN is missing")
-
 if not SUPABASE_URL or not SUPABASE_KEY:
     raise RuntimeError("Supabase URL or Secret Key is missing")
 
 if SUPABASE_URL.endswith("/rest/v1"):
     SUPABASE_URL = SUPABASE_URL[:-8]
 
-bot = telebot.TeleBot(BOT_TOKEN, threaded=True, num_threads=4)
+bot = telebot.TeleBot(BOT_TOKEN, threaded=False)
 app = Flask(__name__)
+logging.basicConfig(level=logging.INFO)
 
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s %(levelname)s %(message)s"
-)
-
-# ---------------- HTTP SESSION ----------------
+# ---------------- HTTP SESSION / RETRIES ----------------
 
 HTTP = requests.Session()
-
 retry_config = Retry(
     total=3,
     connect=3,
     read=2,
     backoff_factor=1.0,
     status_forcelist=[429, 500, 502, 503, 504],
-    allowed_methods=["GET", "POST", "PATCH"],
+    allowed_methods=["GET", "POST"],
     raise_on_status=False,
 )
-
 adapter = HTTPAdapter(max_retries=retry_config)
 HTTP.mount("https://", adapter)
 HTTP.mount("http://", adapter)
@@ -83,11 +74,7 @@ def delete_message_later(chat_id, message_id, notify_chat_id=None):
     def delete_message():
         try:
             bot.delete_message(chat_id, message_id)
-            logging.info(
-                "AUTO DELETE SUCCESS: chat=%s message=%s",
-                chat_id, message_id
-            )
-
+            logging.info("AUTO DELETE SUCCESS: chat=%s message=%s", chat_id, message_id)
             if notify_chat_id:
                 bot.send_message(
                     notify_chat_id,
@@ -95,23 +82,16 @@ def delete_message_later(chat_id, message_id, notify_chat_id=None):
                     "ಮತ್ತೆ ಬೇಕಾದರೆ Groupನಲ್ಲಿ Movie ಹೆಸರು ಹುಡುಕಿ.\n\n"
                     "⏳ This file has been automatically deleted after 5 minutes."
                 )
-
         except Exception:
-            logging.exception(
-                "AUTO DELETE FAILED: chat=%s message=%s",
-                chat_id, message_id
-            )
-
+            logging.exception("AUTO DELETE FAILED: chat=%s message=%s", chat_id, message_id)
         finally:
             with AUTO_DELETE_LOCK:
                 AUTO_DELETE_TIMERS.discard(timer)
 
     timer = threading.Timer(DELETE_AFTER_SECONDS, delete_message)
     timer.daemon = True
-
     with AUTO_DELETE_LOCK:
         AUTO_DELETE_TIMERS.add(timer)
-
     timer.start()
 
 
@@ -129,21 +109,16 @@ def send_group_message(chat_id, text, **kwargs):
 
 def get_user_mention(message):
     user = message.from_user
-
     if user:
         name = user.first_name or "ಸ್ನೇಹಿತ"
-
         if user.last_name:
             name += " " + user.last_name
-
         return f'<a href="tg://user?id={user.id}">{html.escape(name)}</a>'
-
     return "ಸ್ನೇಹಿತ"
 
 
 def send_group_reply(message, text, **kwargs):
     full_text = f"{get_user_mention(message)}, {text}"
-
     return send_group_message(
         message.chat.id,
         full_text,
@@ -156,116 +131,39 @@ def send_group_reply(message, text, **kwargs):
 # ---------------- SUPABASE ----------------
 
 SUPABASE_TABLE = f"{SUPABASE_URL}/rest/v1/movies"
-
 SUPABASE_HEADERS = {
     "apikey": SUPABASE_KEY,
     "Content-Type": "application/json",
 }
-
 if not SUPABASE_KEY.startswith("sb_secret_"):
     SUPABASE_HEADERS["Authorization"] = f"Bearer {SUPABASE_KEY}"
 
 
 def normalize_movie_text(text):
-    text = str(text or "").casefold()
-    text = text.replace("_", " ").replace("-", " ")
-
-    # Preserve Kannada vowel signs and other Unicode marks.
-    output = []
-
-    for char in text:
-        category = unicodedata.category(char)
-
-        if category[0] in ("L", "M", "N"):
-            output.append(char)
-        else:
-            output.append(" ")
-
-    return " ".join("".join(output).split())
-
-
-def canonical_search_text(text):
-    text = normalize_movie_text(text)
-
-    # Common English spelling variations.
-    replacements = {
-        "bandhu": "banthu",
-        "bandhoo": "banthu",
-        "bantu": "banthu",
-    }
-
-    words = text.split()
-    words = [replacements.get(word, word) for word in words]
-
-    return " ".join(words)
+    """Normalize spaces, underscores and hyphens for exact title comparison."""
+    text = str(text or "").casefold().replace("_", " ").replace("-", " ")
+    return " ".join(re.findall(r"[\w]+", text, flags=re.UNICODE))
 
 
 def clean_movie_name(title):
+    """Remove uploader prefix, extension and common release metadata."""
     title = str(title or "Movie").strip()
-
-    # Remove stored display metadata.
+    # Titles stored by this bot may already contain display metadata.
     title = title.split(" | ", 1)[0].strip()
-
-    # Remove uploader prefix.
-    title = re.sub(
-        r"^@[^\s_]+[_-]+",
-        "",
-        title,
-        flags=re.IGNORECASE
-    )
-
-    # Remove file extension.
-    title = re.sub(
-        r"\.(mp4|mkv|avi|mov|m4v|mpeg|mpg|wmv|webm)$",
-        "",
-        title,
-        flags=re.IGNORECASE
-    )
-
+    # Remove prefixes such as @newrockers1_ without touching the movie name.
+    title = re.sub(r"^@[^\s_]+[_-]+", "", title, flags=re.IGNORECASE)
+    title = re.sub(r"\.(mp4|mkv|avi|mov|m4v|mpeg|mpg|wmv|webm)$", "", title, flags=re.IGNORECASE)
     title = title.replace("_", " ").replace("-", " ")
-
-    # Remove year and release information after it.
+    # Remove a year and the release details that commonly follow it.
     title = re.sub(r"\b(?:19|20)\d{2}\b.*$", "", title)
-
-    # Remove common language and quality suffixes.
+    # Remove known language/quality suffixes when no year was present.
     title = re.sub(
-        r"\b(?:kannada|kan|tamil|telugu|hindi|malayalam|english|"
-        r"dual audio|proper|hdrip|webrip|web dl|bluray|brrip|"
-        r"dvdrip|480p|720p|1080p|2160p|4k)\b.*$",
-        "",
-        title,
-        flags=re.IGNORECASE
+        r"\b(?:kannada|kan|ಕನ್ನಡ|tamil|தமிழ்|telugu|తెలుగు|hindi|ಹಿಂದಿ|malayalam|മലയാളം|english|dual audio|proper|hdrip|webrip|web dl|bluray|brrip|dvdrip|480p|720p|1080p|2160p|4k)\b.*$",
+        "", title, flags=re.IGNORECASE
     )
-
     title = re.sub(r"[\[\](){}]", " ", title)
-    title = re.sub(r"\s+", " ", title)
-
-    return title.strip(" ._-|") or "Movie"
-
-
-def title_aliases(title):
-    name = clean_movie_name(title)
-    aliases = {canonical_search_text(name)}
-
-    # Extract complete English title if the title contains Kannada too.
-    english_parts = re.findall(
-        r"[A-Za-z0-9]+(?:[\s_-]+[A-Za-z0-9]+)*",
-        name
-    )
-
-    for part in english_parts:
-        aliases.add(canonical_search_text(part))
-
-    # Extract complete Kannada title if present.
-    kannada_parts = re.findall(
-        r"[\u0C80-\u0CFF]+(?:[\s_-]+[\u0C80-\u0CFF]+)*",
-        name
-    )
-
-    for part in kannada_parts:
-        aliases.add(canonical_search_text(part))
-
-    return {item for item in aliases if item}
+    title = re.sub(r"\s+", " ", title).strip(" ._-|")
+    return title or "Movie"
 
 
 def detect_language(title):
@@ -277,11 +175,9 @@ def detect_language(title):
         ("Malayalam", r"malayalam|മലയാളം"),
         ("English", r"english"),
     ]
-
     for language, pattern in checks:
         if re.search(pattern, str(title), flags=re.IGNORECASE):
             return language
-
     return "Language N/A"
 
 
@@ -295,28 +191,22 @@ def format_file_size(size_bytes):
         size_bytes = int(size_bytes)
     except (TypeError, ValueError):
         return "Size N/A"
-
     if size_bytes <= 0:
         return "Size N/A"
-
     return f"{size_bytes / (1024 * 1024):.0f} MB"
 
 
 def make_movie_button_title(movie):
     stored_title = movie.get("title", "Movie")
     parts = [part.strip() for part in str(stored_title).split(" | ")]
-
     movie_name = clean_movie_name(parts[0])
     language = parts[1] if len(parts) > 1 else detect_language(parts[0])
     year = parts[2] if len(parts) > 2 else detect_year(parts[0])
     size = parts[3] if len(parts) > 3 else "Size N/A"
-
     label = f"🎬 {movie_name} | {language} | {year} | {size}"
-
+    # Telegram inline keyboard button text limit is 64 characters.
     return label[:64]
 
-
-# ---------------- SAVE MOVIE ----------------
 
 def save_movie(title, file_id, file_type):
     data = {
@@ -325,7 +215,6 @@ def save_movie(title, file_id, file_type):
         "file_id": file_id,
         "file_type": file_type,
     }
-
     try:
         response = HTTP.post(
             SUPABASE_TABLE,
@@ -333,28 +222,25 @@ def save_movie(title, file_id, file_type):
             json=data,
             timeout=(10, 25),
         )
-
         response.raise_for_status()
-
         logging.info("Movie saved: %s", title)
         return True
-
     except Exception:
         logging.exception("Supabase save failed")
         return False
 
 
-# ---------------- MOVIE SEARCH ----------------
-
 def search_movies(query):
-    normalized_query = canonical_search_text(query.strip())
-
+    query = query.strip()
+    normalized_query = normalize_movie_text(query)
     if len(normalized_query.replace(" ", "")) < 3:
+        logging.info("Search ignored: query too short")
         return []
 
+    # Search broadly in Supabase, then compare the cleaned full movie title.
+    # This prevents a short title such as 'Akka' matching 'Akka Thangi'.
     search_words = normalized_query.split()
     search_word = max(search_words, key=len)
-
     matched_movies = []
     offset = 0
     page_size = 1000
@@ -373,32 +259,26 @@ def search_movies(query):
                 },
                 timeout=(10, 30),
             )
-
             response.raise_for_status()
             results = response.json()
-
             if not results:
                 break
 
             for movie in results:
-                aliases = title_aliases(movie.get("title", ""))
-
-                if normalized_query in aliases:
+                stored_name = clean_movie_name(movie.get("title", ""))
+                if normalize_movie_text(stored_name) == normalized_query:
                     matched_movies.append(movie)
 
             if len(results) < page_size:
                 break
-
             offset += page_size
 
         logging.info(
             "FULL NAME SEARCH: query=%s matches=%s",
             normalized_query,
-            len(matched_movies)
+            len(matched_movies),
         )
-
         return matched_movies
-
     except Exception:
         logging.exception("Movie search failed")
         return None
@@ -416,12 +296,9 @@ def get_movie(movie_key):
             },
             timeout=(10, 25),
         )
-
         response.raise_for_status()
         results = response.json()
-
         return results[0] if results else None
-
     except Exception:
         logging.exception("Movie fetch failed")
         return None
@@ -434,7 +311,6 @@ HOW_TO_URL = "https://t.me/+d7zXcVyVpycyZGZl"
 
 def make_movie_keyboard(movies):
     keyboard = InlineKeyboardMarkup()
-
     keyboard.add(
         InlineKeyboardButton(
             text="▶ How to download movies🤔",
@@ -445,12 +321,9 @@ def make_movie_keyboard(movies):
 
     for movie in movies:
         movie_key = movie.get("movie_key")
-
         if not movie_key:
             continue
-
         url = f"https://t.me/{BOT_USERNAME}?start=m_{movie_key}"
-
         keyboard.add(
             InlineKeyboardButton(
                 text=make_movie_button_title(movie),
@@ -462,39 +335,38 @@ def make_movie_keyboard(movies):
     return keyboard
 
 
-def send_search_results(chat_id, message, query, group=False):
+def search_all_movies(query):
     movies = search_movies(query)
+    return movies if movies else []
 
-    if movies is None:
-        text = "Search error. ಸ್ವಲ್ಪ ಸಮಯದ ನಂತರ ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ."
 
-        if group:
-            send_group_reply(message, text)
-        else:
-            send_auto_delete_message(chat_id, text)
-
-        return
+def send_search_results(chat_id, message, query, group=False):
+    movies = search_all_movies(query)
 
     if not movies:
         text = (
             "🎬 This movie is currently unavailable. I will update you if I find it. Please wait.\n\n"
             "🎬 ಈ ಮೂವಿ ಸದ್ಯಕ್ಕೆ ಲಭ್ಯವಿಲ್ಲ. ಸಿಕ್ಕಿದರೆ ಅಪ್‌ಡೇಟ್ ಮಾಡುತ್ತೇನೆ. ದಯವಿಟ್ಟು ಕಾಯಿರಿ."
         )
-
         if group:
             send_group_reply(message, text)
         else:
             send_auto_delete_message(chat_id, text)
-
         return
 
     keyboard = make_movie_keyboard(movies)
+    if not keyboard.keyboard:
+        text = "❌ Movie ಸಿಗಲಿಲ್ಲ."
+        if group:
+            send_group_reply(message, text)
+        else:
+            send_auto_delete_message(chat_id, text)
+        return
 
     result_text = (
         f"🎬 {len(movies)} Movie result(s) ಸಿಕ್ಕಿವೆ.\n"
         "ನಿಮಗೆ ಬೇಕಾದ Movie ಬಟನ್ ಒತ್ತಿ."
     )
-
     if group:
         send_group_reply(
             message,
@@ -513,21 +385,10 @@ def send_search_results(chat_id, message, query, group=False):
 
 # ---------------- CHANNEL FILES ----------------
 
-def process_channel_movie(message):
+@bot.channel_post_handler(content_types=["video", "document", "audio", "animation"])
+def receive_channel_movie(message):
     channel_id = str(message.chat.id)
-
-    logging.info(
-        "CHANNEL POST RECEIVED: channel=%s message=%s",
-        channel_id,
-        message.message_id
-    )
-
     if CHANNEL_IDS and channel_id not in CHANNEL_IDS:
-        logging.warning(
-            "CHANNEL IGNORED: received=%s configured=%s",
-            channel_id,
-            CHANNEL_IDS
-        )
         return
 
     file_id = None
@@ -540,19 +401,16 @@ def process_channel_movie(message):
         file_type = "video"
         file_name = getattr(message.video, "file_name", None)
         file_size = getattr(message.video, "file_size", None)
-
     elif message.document:
         file_id = message.document.file_id
         file_type = "document"
         file_name = message.document.file_name
         file_size = message.document.file_size
-
     elif message.audio:
         file_id = message.audio.file_id
         file_type = "audio"
         file_name = message.audio.file_name
         file_size = message.audio.file_size
-
     elif message.animation:
         file_id = message.animation.file_id
         file_type = "animation"
@@ -560,37 +418,17 @@ def process_channel_movie(message):
         file_size = getattr(message.animation, "file_size", None)
 
     if not file_id:
-        logging.warning("CHANNEL POST HAS NO SUPPORTED FILE")
         return
 
     source_title = message.caption or file_name or "Movie"
-
     movie_name = clean_movie_name(source_title)
     language = detect_language(source_title)
     year = detect_year(source_title)
     size_label = format_file_size(file_size)
-
-    stored_title = (
-        f"{movie_name} | {language} | {year} | {size_label}"
-    )
+    stored_title = f"{movie_name} | {language} | {year} | {size_label}"
 
     if save_movie(stored_title, file_id, file_type):
-        logging.info("CHANNEL MOVIE INDEXED: %s", stored_title)
-
-
-@bot.channel_post_handler(
-    content_types=["video", "document", "audio", "animation"]
-)
-def receive_channel_movie(message):
-    process_channel_movie(message)
-
-
-@bot.edited_channel_post_handler(
-    content_types=["video", "document", "audio", "animation"]
-)
-def receive_edited_channel_movie(message):
-    logging.info("EDITED CHANNEL POST RECEIVED")
-    process_channel_movie(message)
+        logging.info("Channel movie indexed: %s", stored_title)
 
 
 # ---------------- GROUP SEARCH ----------------
@@ -604,30 +442,17 @@ def receive_edited_channel_movie(message):
     content_types=["text"],
 )
 def group_movie_search(message):
-    logging.info("GROUP TEXT RECEIVED: %s", message.text)
-
     query = message.text.strip()
-
     if len(re.sub(r"\s+", "", query)) < 3:
         return
-
     try:
-        send_search_results(
-            message.chat.id,
-            message,
-            query,
-            group=True
-        )
-
+        send_search_results(message.chat.id, message, query, group=True)
     except Exception:
         logging.exception("Group movie search handler failed")
-        send_group_reply(
-            message,
-            "Search error. ಸ್ವಲ್ಪ ಸಮಯದ ನಂತರ ಪ್ರಯತ್ನಿಸಿ."
-        )
+        send_group_reply(message, "Search error. ಸ್ವಲ್ಪ ಸಮಯದ ನಂತರ ಪ್ರಯತ್ನಿಸಿ.")
 
 
-# ---------------- PRIVATE CHAT SEARCH ----------------
+# ---------------- PRIVATE CHAT MOVIE SEARCH ----------------
 
 @bot.message_handler(
     func=lambda message: (
@@ -638,27 +463,16 @@ def group_movie_search(message):
     content_types=["text"],
 )
 def private_movie_search(message):
-    logging.info("PRIVATE TEXT RECEIVED: %s", message.text)
-
     query = message.text.strip()
-
     if len(re.sub(r"\s+", "", query)) < 3:
         return
-
     try:
-        send_search_results(
-            message.chat.id,
-            message,
-            query,
-            group=False
-        )
-
+        send_search_results(message.chat.id, message, query, group=False)
     except Exception:
         logging.exception("Private movie search handler failed")
-
         send_auto_delete_message(
             message.chat.id,
-            "Search error. ಸ್ವಲ್ಪ ಸಮಯದ ನಂತರ ಪ್ರಯತ್ನಿಸಿ."
+            "Search error. ಸ್ವಲ್ಪ ಸಮಯದ ನಂತರ ಪ್ರಯತ್ನಿಸಿ.",
         )
 
 
@@ -666,16 +480,12 @@ def private_movie_search(message):
 
 def send_movie(chat_id, movie_key):
     movie = get_movie(movie_key)
-
     if not movie:
-        bot.send_message(
-            chat_id,
-            "❌ Movie ಸಿಗಲಿಲ್ಲ. ಮತ್ತೆ Groupನಲ್ಲಿ ಹುಡುಕಿ."
-        )
+        bot.send_message(chat_id, "❌ Movie ಸಿಗಲಿಲ್ಲ. ಮತ್ತೆ Groupನಲ್ಲಿ ಹುಡುಕಿ.")
         return
 
     file_id = movie["file_id"]
-
+    file_type = movie["file_type"]
     file_caption = (
         "👇👇👇👇👇\n\n"
         "📢 ಫಾರ್ವರ್ಡ್ ಮಾಡಿ, ಬೇಗ ಡೌನ್‌ಲೋಡ್ ಮಾಡಿಕೊಳ್ಳಿ!\n"
@@ -685,20 +495,10 @@ def send_movie(chat_id, movie_key):
     )
 
     keyboard = InlineKeyboardMarkup(row_width=1)
-
     keyboard.add(
-        InlineKeyboardButton(
-            "📢 Private Channel 1",
-            url="https://t.me/+95rFGvWeWeUxYzU9"
-        ),
-        InlineKeyboardButton(
-            "📢 Private Channel 2",
-            url="https://t.me/+d07mN9MUE_04OGQ1"
-        ),
-        InlineKeyboardButton(
-            "📢 Private Channel 3",
-            url="https://t.me/+Ed-2z4Hs8thmMDll"
-        ),
+        InlineKeyboardButton("📢 Private Channel 1", url="https://t.me/+95rFGvWeWeUxYzU9"),
+        InlineKeyboardButton("📢 Private Channel 2", url="https://t.me/+d07mN9MUE_04OGQ1"),
+        InlineKeyboardButton("📢 Private Channel 3", url="https://t.me/+Ed-2z4Hs8thmMDll"),
         InlineKeyboardButton(
             "🤝 Share Group Link 🔁",
             url="https://t.me/share/url?url=https%3A%2F%2Ft.me%2F%2BlHDgsmPc3LkwYjFl&text=Join%20movies%20group",
@@ -707,40 +507,29 @@ def send_movie(chat_id, movie_key):
     )
 
     try:
-        # All movies are sent as files, without video preview thumbnails.
-        sent = bot.send_document(
-            chat_id,
-            file_id,
-            caption=file_caption,
-            reply_markup=keyboard
-        )
+        if file_type == "video":
+            sent = bot.send_video(chat_id, file_id, caption=file_caption, reply_markup=keyboard)
+        elif file_type == "audio":
+            sent = bot.send_audio(chat_id, file_id, caption=file_caption, reply_markup=keyboard)
+        elif file_type == "animation":
+            sent = bot.send_animation(chat_id, file_id, caption=file_caption, reply_markup=keyboard)
+        else:
+            sent = bot.send_document(chat_id, file_id, caption=file_caption, reply_markup=keyboard)
 
-        delete_message_later(
-            sent.chat.id,
-            sent.message_id,
-            notify_chat_id=chat_id
-        )
-
+        delete_message_later(sent.chat.id, sent.message_id, notify_chat_id=chat_id)
     except Exception:
         logging.exception("File sending failed")
+        bot.send_message(chat_id, "ಫೈಲ್ ಕಳುಹಿಸಲು ಆಗಲಿಲ್ಲ. ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.")
 
-        bot.send_message(
-            chat_id,
-            "ಫೈಲ್ ಕಳುಹಿಸಲು ಆಗಲಿಲ್ಲ. ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ."
-        )
 
 
 # ---------------- START COMMAND ----------------
 
 @bot.message_handler(commands=["start"])
 def start_command(message):
-    logging.info("START COMMAND RECEIVED: chat=%s", message.chat.id)
-
     parts = message.text.split(maxsplit=1)
-
     if len(parts) > 1:
         payload = parts[1].strip()
-
         if payload.startswith("m_"):
             send_movie(message.chat.id, payload[2:])
             return
@@ -760,30 +549,19 @@ def home():
     return "Movie Bot is running!", 200
 
 
-WEBHOOK_SECRET = hashlib.sha256(
-    BOT_TOKEN.encode()
-).hexdigest()[:40]
+WEBHOOK_SECRET = hashlib.sha256(BOT_TOKEN.encode()).hexdigest()[:40]
 
 
 @app.route(f"/telegram/{WEBHOOK_SECRET}", methods=["POST"])
 def telegram_webhook():
-    supplied_secret = request.headers.get(
-        "X-Telegram-Bot-Api-Secret-Token",
-        ""
-    )
-
+    supplied_secret = request.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
     if supplied_secret != WEBHOOK_SECRET:
         return "Unauthorized", 403
 
     try:
-        update = telebot.types.Update.de_json(
-            request.get_data().decode("utf-8")
-        )
-
+        update = telebot.types.Update.de_json(request.get_data().decode("utf-8"))
         bot.process_new_updates([update])
-
         return "OK", 200
-
     except Exception:
         logging.exception("Webhook error")
         return "Error", 500
@@ -792,22 +570,13 @@ def telegram_webhook():
 # ---------------- REGISTER WEBHOOK ----------------
 
 RENDER_URL = os.getenv("RENDER_EXTERNAL_URL", "").rstrip("/")
-
 if RENDER_URL:
     try:
         bot.set_webhook(
             url=f"{RENDER_URL}/telegram/{WEBHOOK_SECRET}",
             secret_token=WEBHOOK_SECRET,
-            allowed_updates=[
-                "message",
-                "channel_post",
-                "edited_channel_post",
-                "callback_query",
-            ],
+            allowed_updates=["message", "channel_post", "callback_query"],
         )
-
         logging.info("Telegram webhook registered")
-        logging.info("Configured channel IDs: %s", CHANNEL_IDS)
-
     except Exception:
         logging.exception("Webhook registration failed")
