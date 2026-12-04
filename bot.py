@@ -846,7 +846,7 @@ def process_channel_movie(message):
     elif message.document:
         file_id = message.document.file_id
         file_type = "document"
-        file_name = message.document.file_name
+        file_name = (message.document.file_name or "").replace("@DVITTALKANNADAMOVIE", "@Search_48hours_bot")
         file_size = message.document.file_size
 
     elif message.audio:
