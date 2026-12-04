@@ -693,10 +693,10 @@ def make_arolinks_url(destination_url):
         )
         response.raise_for_status()
         body = response.text.strip()
-        # AroLinks may wrap the returned URL in Markdown: [URL](URL).
-        # Extract the actual URL and remove any trailing Markdown punctuation.
-        match = re.search(r"https?://[^\s<>\"']+", body)
-        short_url = match.group(0).rstrip(".,;:!?)\\]") if match else ""
+        # AroLinks may return plain text or Markdown: [URL](URL).
+        # Stop at Markdown brackets/parentheses so only the short URL is kept.
+        match = re.search(r"https?://[^\s<>\[\]()\"']+", body)
+        short_url = match.group(0).rstrip(".,;:!?") if match else ""
 
         if not re.fullmatch(r"https?://[^\s]+", short_url):
             logging.error("AroLinks did not return a valid short URL: %s", body[:200])
