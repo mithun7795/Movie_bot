@@ -1083,12 +1083,20 @@ def send_movie(chat_id, movie_key):
     # This is possible only for files the cloud Bot API allows us to download (<=20 MB).
     temp_path = None
     try:
-        if file_type in ("video", "document", "audio"):
+        
+               if file_type in ("video", "document", "audio"):
             file_data, original_path = _download_existing_telegram_file(file_id)
             extension = os.path.splitext(original_path or "")[1]
             if not extension:
                 extension = {"video": ".mp4", "audio": ".mp3", "document": ".mkv"}.get(file_type, ".bin")
+
             outgoing_name = _safe_movie_filename(title, extension)
+            outgoing_name = re.sub(
+                r'@DVITTALKANNADAMOVIE',
+                '@Search_48hours_bot',
+                outgoing_name,
+                flags=re.I
+            )
 
             upload_file = io.BytesIO(file_data)
             upload_file.name = outgoing_name
@@ -1097,23 +1105,14 @@ def send_movie(chat_id, movie_key):
             thumb_file = io.BytesIO(thumb_data)
             thumb_file.name = "shiva_thumbnail.jpg"
 
-          if file_type == "video":
-    if hasattr(upload_file, "name"):
-        upload_file.name = re.sub(
-            r'@DVITTALKANNADAMOVIE',
-            '@Search_48hours_bot',
-            upload_file.name,
-            flags=re.I
-        )
-
-    sent = bot.send_video(
-        chat_id,
-        upload_file,
-        caption=file_caption[:1024],
-        reply_markup=keyboard,
-        thumbnail=thumb_file,
-        supports_streaming=True,
-    
+            if file_type == "video":
+                sent = bot.send_video(
+                    chat_id,
+                    upload_file,
+                    caption=file_caption[:1024],
+                    reply_markup=keyboard,
+                    thumbnail=thumb_file,
+                    supports_streaming=True,
                 )
             elif file_type == "audio":
                 sent = bot.send_audio(
@@ -1133,22 +1132,7 @@ def send_movie(chat_id, movie_key):
                     reply_markup=keyboard,
                     thumbnail=thumb_file,
                 )
-
-        elif file_type == "animation":
-            # Telegram's sendAnimation does not accept a custom thumbnail.
-            sent = bot.send_animation(
-                chat_id,
-                file_id,
-                caption=file_caption[:1024],
-                reply_markup=keyboard,
-            )
-        else:
-            sent = bot.send_document(
-                chat_id,
-                file_id,
-                caption=file_caption[:1024],
-                reply_markup=keyboard,
-            )
+            
 
         delete_message_later(
             sent.chat.id,
