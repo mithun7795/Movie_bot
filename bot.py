@@ -8,6 +8,10 @@ import threading
 import requests
 import html
 import unicodedata
+try:
+    from unidecode import unidecode
+except ImportError:
+    unidecode = None
 import base64
 import io
 import tempfile
@@ -275,8 +279,10 @@ def clean_movie_name(title):
     return title.strip(" ._-|｜") or "Movie"
 
 
-# STRICT: only the complete movie name is searchable.
-# No English-only or Kannada-only partial aliases.
+# Search the same complete title in its original script and in Latin letters.
+# This supports Kannada titles stored in Kannada script being found by
+# romanized typing (e.g. ಕಾಂತಾರ / Kantara), and Kannada typing finding
+# titles stored in Latin letters. It does not invent translated movie titles.
 def get_title_aliases(title):
     cleaned = clean_movie_name(title)
     full_name = canonical_search_text(cleaned)
@@ -284,7 +290,14 @@ def get_title_aliases(title):
     if not full_name or full_name == "movie":
         return set()
 
-    return {full_name}
+    aliases = {full_name}
+
+    if unidecode:
+        romanized = canonical_search_text(unidecode(cleaned))
+        if romanized and romanized != "movie":
+            aliases.add(romanized)
+
+    return aliases
 
 
 # ---------------- LANGUAGE / YEAR ----------------
@@ -390,9 +403,15 @@ def get_search_match_level(query_name, stored_title):
     if not query_name:
         return 0
 
-    aliases = get_title_aliases(stored_title)
+    query_aliases = {query_name}
+    if unidecode:
+        romanized_query = canonical_search_text(unidecode(query_name))
+        if romanized_query:
+            query_aliases.add(romanized_query)
 
-    if query_name in aliases:
+    stored_aliases = get_title_aliases(stored_title)
+
+    if query_aliases.intersection(stored_aliases):
         return 2
 
     return 0
