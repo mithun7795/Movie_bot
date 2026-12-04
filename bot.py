@@ -1,4 +1,3 @@
-
 import os
 import re
 import secrets
@@ -22,6 +21,7 @@ from telebot.types import InlineKeyboardMarkup, InlineKeyboardButton
 
 BOT_TOKEN = os.getenv("BOT_TOKEN")
 BOT_USERNAME = os.getenv("BOT_USERNAME", "Search_48hours_bot").lstrip("@")
+BOT_BRAND = f"@{BOT_USERNAME}"
 
 SUPABASE_URL = os.getenv("SUPABASE_URL", "").rstrip("/")
 SUPABASE_KEY = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "")
@@ -106,6 +106,54 @@ def get_search_cache(token):
         return movies
 
 
+# ---------------- BRAND / ID CLEANING ----------------
+
+def remove_all_ids(text):
+    text = str(text or "")
+
+    # Remove Telegram links
+    text = re.sub(
+        r"(?:https?://)?t\.me/[^\s]+",
+        " ",
+        text,
+        flags=re.IGNORECASE,
+    )
+
+    # Remove Telegram usernames
+    text = re.sub(
+        r"@[A-Za-z0-9_]{3,}",
+        " ",
+        text,
+    )
+
+    # Remove channel/user ID labels
+    text = re.sub(
+        r"\b(?:channel|user|telegram)?\s*id\s*[:=#-]?\s*-?\d+\b",
+        " ",
+        text,
+        flags=re.IGNORECASE,
+    )
+
+    # Remove Telegram channel numeric IDs
+    text = re.sub(
+        r"(?<!\d)-100\d{8,}(?!\d)",
+        " ",
+        text,
+    )
+
+    # Remove old branding
+    text = re.sub(
+        r"DVITTALKANNADAMOVIE",
+        " ",
+        text,
+        flags=re.IGNORECASE,
+    )
+
+    text = re.sub(r"\s+", " ", text).strip()
+
+    return text
+
+
 # ---------------- AUTO DELETE ----------------
 
 DELETE_AFTER_SECONDS = 120
@@ -130,9 +178,9 @@ def delete_message_later(chat_id, message_id, notify_chat_id=None):
             if notify_chat_id:
                 bot.send_message(
                     notify_chat_id,
-                    "⏳ ಈ ಫೈಲ್ 5 ನಿಮಿಷ ಮುಗಿದ ಕಾರಣ ಡಿಲೀಟ್ ಆಗಿದೆ.\n\n"
+                    "⏳ ಈ ಫೈಲ್ ಆಟೋಮೆಟಿಕ್ ಆಗಿ ಡಿಲೀಟ್ ಆಗಿದೆ.\n\n"
                     "ಮತ್ತೆ ಬೇಕಾದರೆ Groupನಲ್ಲಿ Movie ಹೆಸರು ಹುಡುಕಿ.\n\n"
-                    "⏳ This file has been automatically deleted after 5 minutes."
+                    "⏳ This file has been automatically deleted."
                 )
 
         except Exception:
@@ -225,16 +273,10 @@ def canonical_search_text(text):
 
 
 def clean_movie_name(title):
-    title = str(title or "Movie").strip()
+    title = remove_all_ids(title)
+    title = title.strip()
 
     title = title.split(" | ", 1)[0].strip()
-
-    title = re.sub(
-        r"^@[^\s_]+[_-]+",
-        "",
-        title,
-        flags=re.IGNORECASE,
-    )
 
     title = re.sub(
         r"\.(mp4|mkv|avi|mov|m4v|mpeg|mpg|wmv|webm)$",
@@ -267,7 +309,6 @@ def clean_movie_name(title):
 
 
 # STRICT: only the complete movie name is searchable.
-# No English-only or Kannada-only partial aliases.
 def get_title_aliases(title):
     cleaned = clean_movie_name(title)
     full_name = canonical_search_text(cleaned)
@@ -429,8 +470,6 @@ def make_movie_button_title(movie):
 
     size = parts[3] if len(parts) > 3 else "Size N/A"
 
-    # Display order: Movie Name | Year | Language | Size
-    # Language stays in English.
     label = f"🎬 {movie_name} | {year} | {language} | {size}"
 
     if len(label) > 64:
@@ -803,7 +842,6 @@ def is_valid_movie_title(title):
     if normalized in invalid_names:
         return False
 
-    # Reject generic automatically generated filenames.
     if re.fullmatch(
         r"(?:video|file|document|movie|telegram)[ _-]*\d*",
         cleaned.strip(),
@@ -857,12 +895,8 @@ def process_channel_movie(message):
         logging.info("Channel post has no supported file")
         return
 
-    caption = (message.caption or "").strip()
-    file_name = (file_name or "").strip()
-
-    # IMPORTANT:
-    # Use the real filename first when it contains a movie title.
-    # Use caption as fallback only when filename is generic or missing.
+    caption = remove_all_ids(message.caption or "")
+    file_name = remove_all_ids(file_name or "")
 
     filename_title = clean_movie_name(file_name)
     caption_title = clean_movie_name(caption)
@@ -883,8 +917,7 @@ def process_channel_movie(message):
         )
         return
 
-    # Language and year can be found in either caption or filename.
-    metadata_text = f"{caption} {file_name}"
+    metadata_text = remove_all_ids(f"{caption} {file_name}")
 
     language = detect_language(metadata_text)
     year = detect_year(metadata_text)
@@ -895,11 +928,9 @@ def process_channel_movie(message):
     )
 
     logging.info(
-        "INDEXING MOVIE: title=%s source=%s file_name=%s caption=%s",
+        "INDEXING MOVIE: title=%s source=%s",
         stored_title,
         title_source,
-        file_name,
-        caption,
     )
 
     if save_movie(stored_title, file_id, file_type):
@@ -1010,8 +1041,9 @@ def send_movie(chat_id, movie_key):
         "⏳ ಬೋಟ್‌ನಲ್ಲಿ ಕೇವಲ 1 ನಿಮಿಷ ಮಾತ್ರ ಇರುತ್ತದೆ. "
         "ನಂತರ ಆಟೋಮೆಟಿಕ್ ಡಿಲೀಟ್ ಆಗುತ್ತದೆ.\n\n"
         "📢 Forward it and download quickly!\n"
-        "⏳ Available in the bot for only 1 minutes. "
-        "After that, it will be automatically deleted."
+        "⏳ Available in the bot for only 1 minute. "
+        "After that, it will be automatically deleted.\n\n"
+        f"🤖 {BOT_BRAND}"
     )
 
     keyboard = InlineKeyboardMarkup(row_width=1)
@@ -1113,7 +1145,8 @@ def start_command(message):
         message.chat.id,
         "ನಮಸ್ಕಾರ! 👋\n\n"
         "ಇಲ್ಲಿ Movie ಹೆಸರು ಕಳುಹಿಸಿ.\n"
-        "ನಿಮಗೆ Movie ಬಟನ್‌ಗಳು ಬರುತ್ತವೆ. ಬೇಕಾದ Movie ಬಟನ್ ಒತ್ತಿ.",
+        "ನಿಮಗೆ Movie ಬಟನ್‌ಗಳು ಬರುತ್ತವೆ. ಬೇಕಾದ Movie ಬಟನ್ ಒತ್ತಿ.\n\n"
+        f"🤖 {BOT_BRAND}",
     )
 
 
