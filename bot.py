@@ -1000,7 +1000,7 @@ def private_movie_search(message):
 # ---------------- PRIVATE CHAT FILE SENDING ----------------
 
 def _safe_movie_filename(title, extension):
-    """Create a clean outgoing filename branded with this bot's username."""
+    """Create a clean outgoing filename without any channel or bot username."""
     name = str(title or "Movie")
     # Stored title may contain language/year/size metadata; keep the movie name.
     name = name.split(" | ", 1)[0]
@@ -1010,7 +1010,7 @@ def _safe_movie_filename(title, extension):
     name = re.sub(r"\s+", " ", name).strip(" ._-")
     if not name:
         name = "Movie"
-    return f"{name} {BOT_BRAND}{extension}"[:180]
+    return f"{name}{extension}"[:180]
 
 
 def _download_existing_telegram_file(file_id):
