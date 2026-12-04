@@ -1,4 +1,4 @@
-
+a
 import os
 import re
 import secrets
@@ -1113,7 +1113,7 @@ def send_movie(chat_id, movie_key):
         reply_markup=keyboard,
         thumbnail=thumb_file,
         supports_streaming=True,
-    )
+    
                 )
             elif file_type == "audio":
                 sent = bot.send_audio(
