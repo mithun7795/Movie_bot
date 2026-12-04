@@ -229,7 +229,7 @@ def normalize_movie_text(text):
     text = text.casefold()
 
     return " ".join(
-        re.findall(r"[\w]+", text, flags=re.UNICODE)
+        re.findall(r"[\w\u0C80-\u0CFF]+", text, flags=re.UNICODE)
     )
 
 
@@ -279,10 +279,26 @@ def clean_movie_name(title):
     return title.strip(" ._-|｜") or "Movie"
 
 
-# Search the same complete title in its original script and in Latin letters.
-# This supports Kannada titles stored in Kannada script being found by
-# romanized typing (e.g. ಕಾಂತಾರ / Kantara), and Kannada typing finding
-# titles stored in Latin letters. It does not invent translated movie titles.
+# Match complete movie titles across Kannada script and Latin spelling.
+def _roman_search_variants(text):
+    """Build tolerant romanized keys (e.g. ಕಾಂತಾರ <-> Kantara)."""
+    base = canonical_search_text(text)
+    if not base:
+        return set()
+
+    variants = {base}
+    # Kannada transliteration libraries often mark long vowels or nasal sounds
+    # differently (e.g. kaaNtaar vs Kantara). Collapse repeated letters and
+    # allow the common inherent final 'a' spelling.
+    simple = re.sub(r"(.)\1+", r"\1", base)
+    simple = simple.replace("n", "n")
+    variants.add(simple)
+    variants.add(simple + "a")
+    if simple.endswith("a"):
+        variants.add(simple[:-1])
+    return {v for v in variants if v}
+
+
 def get_title_aliases(title):
     cleaned = clean_movie_name(title)
     full_name = canonical_search_text(cleaned)
@@ -290,12 +306,10 @@ def get_title_aliases(title):
     if not full_name or full_name == "movie":
         return set()
 
-    aliases = {full_name}
-
+    aliases = _roman_search_variants(full_name)
     if unidecode:
         romanized = canonical_search_text(unidecode(cleaned))
-        if romanized and romanized != "movie":
-            aliases.add(romanized)
+        aliases.update(_roman_search_variants(romanized))
 
     return aliases
 
@@ -403,11 +417,10 @@ def get_search_match_level(query_name, stored_title):
     if not query_name:
         return 0
 
-    query_aliases = {query_name}
+    query_aliases = _roman_search_variants(query_name)
     if unidecode:
         romanized_query = canonical_search_text(unidecode(query_name))
-        if romanized_query:
-            query_aliases.add(romanized_query)
+        query_aliases.update(_roman_search_variants(romanized_query))
 
     stored_aliases = get_title_aliases(stored_title)
 
