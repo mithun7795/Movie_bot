@@ -1065,6 +1065,80 @@ def receive_channel_movie(message):
         logging.exception("Channel movie handler failed")
 
 
+# ---------------- GROUP LINK / FORWARD PROTECTION ----------------
+
+GROUP_WARNING_TEXT = (
+    "⚠️ WARNING!\n\n"
+    "Links and forwarded messages are not allowed in this group.\n\n"
+    "Your message has been automatically deleted.\n\n"
+    "Please follow the group rules. Repeated violations may result in a ban.\n\n"
+    "━━━━━━━━━━━━━━━━━━\n\n"
+    "⚠️ ಎಚ್ಚರಿಕೆ!\n\n"
+    "ಈ ಗ್ರೂಪ್‌ನಲ್ಲಿ ಲಿಂಕ್‌ಗಳು ಮತ್ತು ಫಾರ್ವರ್ಡ್ ಮೆಸೇಜ್‌ಗಳನ್ನು ಹಾಕಲು ಅನುಮತಿ ಇಲ್ಲ.\n\n"
+    "ನಿಮ್ಮ ಮೆಸೇಜ್ ಅನ್ನು ಆಟೋಮೆಟಿಕ್ ಆಗಿ ಡಿಲೀಟ್ ಮಾಡಲಾಗಿದೆ.\n\n"
+    "ದಯವಿಟ್ಟು ಗ್ರೂಪ್ ನಿಯಮಗಳನ್ನು ಪಾಲಿಸಿ. ಪದೇ ಪದೇ ನಿಯಮ ಉಲ್ಲಂಘಿಸಿದರೆ ಗ್ರೂಪ್‌ನಿಂದ ತೆಗೆದುಹಾಕಲಾಗುತ್ತದೆ."
+)
+
+
+def is_group_link_or_forward(message):
+    # Telegram marks forwarded messages with forward_origin (new API) or
+    # legacy forward_* fields.
+    if any(
+        getattr(message, field, None)
+        for field in (
+            "forward_origin", "forward_date", "forward_from",
+            "forward_from_chat", "forward_sender_name",
+        )
+    ):
+        return True
+
+    # Check message text and media captions, including hidden text links.
+    content = (getattr(message, "text", None) or
+               getattr(message, "caption", None) or "")
+    entities = (getattr(message, "entities", None) or
+                getattr(message, "caption_entities", None) or [])
+
+    if any(getattr(entity, "type", "") in ("url", "text_link")
+           for entity in entities):
+        return True
+
+    return bool(re.search(
+        r"(?i)(?:https?://|www\\.|t\\.me/|telegram\\.me/)",
+        content,
+    ))
+
+
+@bot.message_handler(
+    func=lambda message: (
+        message.chat.type in ["group", "supergroup"]
+        and not (message.from_user and message.from_user.is_bot)
+        and is_group_link_or_forward(message)
+    ),
+    content_types=[
+        "text", "photo", "video", "document", "audio", "animation",
+        "voice", "video_note", "sticker",
+    ],
+)
+def delete_group_links_and_forwards(message):
+    try:
+        bot.delete_message(message.chat.id, message.message_id)
+        logging.info(
+            "GROUP RULE VIOLATION DELETED: chat=%s message=%s",
+            message.chat.id, message.message_id,
+        )
+    except Exception:
+        logging.exception("Could not delete group link/forward message")
+
+    try:
+        bot.send_message(
+            message.chat.id,
+            GROUP_WARNING_TEXT,
+            disable_web_page_preview=True,
+        )
+    except Exception:
+        logging.exception("Could not send group warning")
+
+
 # ---------------- GROUP SEARCH ----------------
 
 @bot.message_handler(
