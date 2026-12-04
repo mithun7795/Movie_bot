@@ -1172,12 +1172,6 @@ def send_movie(chat_id, movie_key):
             delete_message_later(
                 sent.chat.id, sent.message_id, notify_chat_id=chat_id
             )
-            bot.send_message(
-                chat_id,
-                "⚠️ ಈ ಫೈಲ್ Telegram download ಮಿತಿಯನ್ನು ಮೀರಿರಬಹುದು. "
-                "ಆದ್ದರಿಂದ ಹಳೆಯ filename/thumbnail ಬದಲಾಯಿಸಲಾಗಲಿಲ್ಲ. "
-                "ಹೊಸ upload ಅಥವಾ local Bot API server ಬೇಕಾಗುತ್ತದೆ."
-            )
         except Exception:
             logging.exception("Original file fallback sending failed")
             bot.send_message(
