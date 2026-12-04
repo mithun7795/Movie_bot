@@ -1097,19 +1097,23 @@ def send_movie(chat_id, movie_key):
             thumb_file = io.BytesIO(thumb_data)
             thumb_file.name = "shiva_thumbnail.jpg"
 
-          if hasattr(upload_file, "name"):
-    upload_file.name = re.sub(
-        r'@DVITTALKANNADAMOVIE',
-        '@Search_48hours_bot',
-        upload_file.name,
-        flags=re.I )
-                  sent = bot.send_video(
-                    chat_id,
-                    upload_file,
-                    caption=file_caption[:1024],
-                    reply_markup=keyboard,
-                    thumbnail=thumb_file,
-                    supports_streaming=True,
+          if file_type == "video":
+    if hasattr(upload_file, "name"):
+        upload_file.name = re.sub(
+            r'@DVITTALKANNADAMOVIE',
+            '@Search_48hours_bot',
+            upload_file.name,
+            flags=re.I
+        )
+
+    sent = bot.send_video(
+        chat_id,
+        upload_file,
+        caption=file_caption[:1024],
+        reply_markup=keyboard,
+        thumbnail=thumb_file,
+        supports_streaming=True,
+    )
                 )
             elif file_type == "audio":
                 sent = bot.send_audio(
