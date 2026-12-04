@@ -593,12 +593,15 @@ AROLINKS_LINK_CACHE_LOCK = threading.Lock()
 
 
 def make_arolinks_url(destination_url):
-    """
-    Create a normal AroLinks short link that redirects directly to the
-    Telegram movie deep link. If AroLinks is not configured or fails,
-    safely fall back to the original Telegram link.
-    """
+    """Shorten the complete Telegram bot deep-link, including its start payload."""
     if not AROLINKS_API_KEY:
+        logging.error("AROLINKS_API_KEY is missing; using Telegram deep-link")
+        return destination_url
+
+    # Never shorten a channel invite here. The destination must be this bot's
+    # movie-specific deep-link so Telegram receives /start m_<movie_key>.
+    if not destination_url.startswith(f"https://t.me/{BOT_USERNAME}?start=m_"):
+        logging.error("Unexpected AroLinks destination; using it unchanged")
         return destination_url
 
     with AROLINKS_LINK_CACHE_LOCK:
@@ -617,19 +620,23 @@ def make_arolinks_url(destination_url):
             timeout=(10, 20),
         )
         response.raise_for_status()
-        short_url = response.text.strip()
 
-        if not short_url.startswith(("https://", "http://")):
-            logging.error("AroLinks returned an invalid response: %s", short_url[:200])
+        # AroLinks documents format=text. Strip whitespace and reject API
+        # error text/JSON instead of accidentally using it as a button URL.
+        body = response.text.strip()
+        short_url = body.splitlines()[0].strip() if body else ""
+        if not re.fullmatch(r"https?://[^\s]+", short_url):
+            logging.error("AroLinks did not return a short URL: %s", body[:200])
             return destination_url
 
         with AROLINKS_LINK_CACHE_LOCK:
             AROLINKS_LINK_CACHE[destination_url] = short_url
 
+        logging.info("AroLinks link created for Telegram movie deep-link")
         return short_url
 
     except Exception:
-        logging.exception("AroLinks short-link creation failed; using direct link")
+        logging.exception("AroLinks short-link creation failed; using Telegram deep-link")
         return destination_url
 
 
@@ -665,7 +672,12 @@ def make_movie_keyboard(movies, cache_token, page):
         if not movie_key:
             continue
 
-        destination_url = f"https://t.me/{BOT_USERNAME}?start=m_{movie_key}"
+        start_payload = f"m_{movie_key}"
+        if len(start_payload) > 64 or not re.fullmatch(r"[A-Za-z0-9_-]+", start_payload):
+            logging.error("Invalid Telegram start payload for movie_key=%s", movie_key)
+            continue
+
+        destination_url = f"https://t.me/{BOT_USERNAME}?start={start_payload}"
         url = make_arolinks_url(destination_url)
 
         keyboard.add(
