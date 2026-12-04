@@ -280,18 +280,60 @@ def clean_movie_name(title):
 
 
 # Match complete movie titles across Kannada script and Latin spelling.
+def _kannada_to_roman(text):
+    """Fallback Kannada transliteration; works even if Unidecode is unavailable."""
+    consonants = {
+        "ಕ":"k", "ಖ":"kh", "ಗ":"g", "ಘ":"gh", "ಙ":"ng",
+        "ಚ":"ch", "ಛ":"chh", "ಜ":"j", "ಝ":"jh", "ಞ":"ny",
+        "ಟ":"t", "ಠ":"th", "ಡ":"d", "ಢ":"dh", "ಣ":"n",
+        "ತ":"t", "ಥ":"th", "ದ":"d", "ಧ":"dh", "ನ":"n",
+        "ಪ":"p", "ಫ":"ph", "ಬ":"b", "ಭ":"bh", "ಮ":"m",
+        "ಯ":"y", "ರ":"r", "ಱ":"r", "ಲ":"l", "ವ":"v",
+        "ಶ":"sh", "ಷ":"sh", "ಸ":"s", "ಹ":"h", "ಳ":"l"
+    }
+    vowels = {
+        "ಅ":"a", "ಆ":"aa", "ಇ":"i", "ಈ":"ii", "ಉ":"u",
+        "ಊ":"uu", "ಋ":"ru", "ೠ":"ruu", "ಎ":"e", "ಏ":"ee",
+        "ಐ":"ai", "ಒ":"o", "ಓ":"oo", "ಔ":"au"
+    }
+    signs = {
+        "ಾ":"aa", "ಿ":"i", "ೀ":"ii", "ು":"u", "ೂ":"uu",
+        "ೃ":"ru", "ೆ":"e", "ೇ":"ee", "ೈ":"ai", "ೊ":"o",
+        "ೋ":"oo", "ೌ":"au"
+    }
+    virama = "್"
+    out = []
+    i = 0
+    while i < len(text):
+        ch = text[i]
+        if ch in consonants:
+            syllable = consonants[ch] + "a"
+            if i + 1 < len(text) and text[i + 1] in signs:
+                syllable = consonants[ch] + signs[text[i + 1]]
+                i += 1
+            elif i + 1 < len(text) and text[i + 1] == virama:
+                syllable = consonants[ch]
+                i += 1
+            out.append(syllable)
+        elif ch in vowels:
+            out.append(vowels[ch])
+        elif ch == "ಂ":
+            out.append("n")
+        elif ch == "ಃ":
+            out.append("h")
+        elif ch.isspace() or ch.isascii():
+            out.append(ch)
+        i += 1
+    return "".join(out)
+
+
 def _roman_search_variants(text):
-    """Build tolerant romanized keys (e.g. ಕಾಂತಾರ <-> Kantara)."""
+    """Build tolerant full-title keys for common Kannada/English spellings."""
     base = canonical_search_text(text)
     if not base:
         return set()
-
     variants = {base}
-    # Kannada transliteration libraries often mark long vowels or nasal sounds
-    # differently (e.g. kaaNtaar vs Kantara). Collapse repeated letters and
-    # allow the common inherent final 'a' spelling.
     simple = re.sub(r"(.)\1+", r"\1", base)
-    simple = simple.replace("n", "n")
     variants.add(simple)
     variants.add(simple + "a")
     if simple.endswith("a"):
@@ -299,19 +341,22 @@ def _roman_search_variants(text):
     return {v for v in variants if v}
 
 
+def _all_search_aliases(text):
+    aliases = _roman_search_variants(text)
+    # Unidecode is preferred, but the built-in Kannada fallback avoids a
+    # hard dependency on whether Render has installed the optional package.
+    if unidecode:
+        aliases.update(_roman_search_variants(unidecode(text)))
+    aliases.update(_roman_search_variants(_kannada_to_roman(text)))
+    return aliases
+
+
 def get_title_aliases(title):
     cleaned = clean_movie_name(title)
     full_name = canonical_search_text(cleaned)
-
     if not full_name or full_name == "movie":
         return set()
-
-    aliases = _roman_search_variants(full_name)
-    if unidecode:
-        romanized = canonical_search_text(unidecode(cleaned))
-        aliases.update(_roman_search_variants(romanized))
-
-    return aliases
+    return _all_search_aliases(cleaned)
 
 
 # ---------------- LANGUAGE / YEAR ----------------
@@ -417,11 +462,7 @@ def get_search_match_level(query_name, stored_title):
     if not query_name:
         return 0
 
-    query_aliases = _roman_search_variants(query_name)
-    if unidecode:
-        romanized_query = canonical_search_text(unidecode(query_name))
-        query_aliases.update(_roman_search_variants(romanized_query))
-
+    query_aliases = _all_search_aliases(query_name)
     stored_aliases = get_title_aliases(stored_title)
 
     if query_aliases.intersection(stored_aliases):
