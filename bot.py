@@ -1084,7 +1084,7 @@ def send_movie(chat_id, movie_key):
     temp_path = None
     try:
         
-               if file_type in ("video", "document", "audio"):
+        if file_type in ("video", "document", "audio"):
             file_data, original_path = _download_existing_telegram_file(file_id)
             extension = os.path.splitext(original_path or "")[1]
             if not extension:
