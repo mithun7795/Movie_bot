@@ -5,6 +5,7 @@ import secrets
 import hashlib
 import logging
 import threading
+import time
 import requests
 import html
 import unicodedata
@@ -1065,74 +1066,81 @@ def receive_channel_movie(message):
         logging.exception("Channel movie handler failed")
 
 
-# ---------------- GROUP LINK / FORWARD PROTECTION ----------------
+# ---------------- GROUP LINK / FORWARD MODERATION ----------------
 
-GROUP_WARNING_TEXT = (
-    "⚠️ WARNING!\n\n"
-    "Links and forwarded messages are not allowed in this group.\n\n"
-    "━━━━━━━━━━━━━━━━━━\n\n"
-    "⚠️ ಎಚ್ಚರಿಕೆ!\n\n"
-    "ಈ ಗ್ರೂಪ್‌ನಲ್ಲಿ ಲಿಂಕ್‌ಗಳು ಮತ್ತು ಫಾರ್ವರ್ಡ್ ಮೆಸೇಜ್‌ಗಳನ್ನು ಹಾಕಲು ಅನುಮತಿ ಇಲ್ಲ.\n\n"
+GROUP_MUTE_SECONDS = 5 * 60
 
-      )  
 
 def is_group_link_or_forward(message):
-    # Telegram marks forwarded messages with forward_origin (new API) or
-    # legacy forward_* fields.
+    """Return True for forwarded messages or messages containing links."""
     if any(
         getattr(message, field, None)
-        for field in (
-            "forward_origin", "forward_date", "forward_from",
-            "forward_from_chat", "forward_sender_name",
-        )
+        for field in ("forward_origin", "forward_from", "forward_from_chat", "forward_sender_name")
     ):
         return True
 
-    # Check message text and media captions, including hidden text links.
-    content = (getattr(message, "text", None) or
-               getattr(message, "caption", None) or "")
-    entities = (getattr(message, "entities", None) or
-                getattr(message, "caption_entities", None) or [])
-
-    if any(getattr(entity, "type", "") in ("url", "text_link")
-           for entity in entities):
+    text_value = (getattr(message, "text", None) or "") + "\n" + (
+        getattr(message, "caption", None) or ""
+    )
+    if re.search(r"(?i)(https?://|www\.|t\.me/|telegram\.me/|\b[a-z0-9-]+\.(?:com|net|org|in|io|co|me|xyz|app|site|info)\b)", text_value):
         return True
 
-    return bool(re.search(
-        r"(?i)(?:https?://|www\\.|t\\.me/|telegram\\.me/)",
-        content,
-    ))
+    for field in ("entities", "caption_entities"):
+        for entity in (getattr(message, field, None) or []):
+            if getattr(entity, "type", "") in ("url", "text_link"):
+                return True
+    return False
 
 
 @bot.message_handler(
     func=lambda message: (
         message.chat.type in ["group", "supergroup"]
-        and not (message.from_user and message.from_user.is_bot)
         and is_group_link_or_forward(message)
     ),
-    content_types=[
-        "text", "photo", "video", "document", "audio", "animation",
-        "voice", "video_note", "sticker",
-    ],
+    content_types=["text", "photo", "video", "document", "audio", "animation", "voice", "video_note", "sticker"]
 )
-def delete_group_links_and_forwards(message):
+def moderate_group_links_and_forwards(message):
     try:
-        bot.delete_message(message.chat.id, message.message_id)
-        logging.info(
-            "GROUP RULE VIOLATION DELETED: chat=%s message=%s",
-            message.chat.id, message.message_id,
-        )
-    except Exception:
-        logging.exception("Could not delete group link/forward message")
+        # Do not punish anonymous admins or messages without a normal user sender.
+        user = getattr(message, "from_user", None)
+        if user and not getattr(user, "is_bot", False):
+            try:
+                member = bot.get_chat_member(message.chat.id, user.id)
+                if getattr(member, "status", "") not in ("administrator", "creator"):
+                    bot.restrict_chat_member(
+                        message.chat.id,
+                        user.id,
+                        until_date=int(time.time()) + GROUP_MUTE_SECONDS,
+                        can_send_messages=False,
+                        can_send_audios=False,
+                        can_send_documents=False,
+                        can_send_photos=False,
+                        can_send_videos=False,
+                        can_send_video_notes=False,
+                        can_send_voice_notes=False,
+                        can_send_polls=False,
+                        can_send_other_messages=False,
+                        can_add_web_page_previews=False,
+                    )
+            except Exception:
+                logging.exception("Failed to mute group user for 5 minutes")
 
-    try:
+        try:
+            bot.delete_message(message.chat.id, message.message_id)
+        except Exception:
+            logging.exception("Failed to delete group link/forward message")
+
         bot.send_message(
             message.chat.id,
-            GROUP_WARNING_TEXT,
-            disable_web_page_preview=True,
+            "⚠️ WARNING!\n\n"
+            "Links and forwarded messages are not allowed in this group.\n"
+            "Your message was deleted and you are muted for 5 minutes.\n\n"
+            "⚠️ ಎಚ್ಚರಿಕೆ!\n\n"
+            "ಈ ಗ್ರೂಪ್‌ನಲ್ಲಿ ಲಿಂಕ್‌ಗಳು ಮತ್ತು ಫಾರ್ವರ್ಡ್ ಮೆಸೇಜ್‌ಗಳಿಗೆ ಅನುಮತಿ ಇಲ್ಲ.\n"
+            "ನಿಮ್ಮ ಮೆಸೇಜ್ ಡಿಲೀಟ್ ಮಾಡಲಾಗಿದೆ ಮತ್ತು ನಿಮ್ಮನ್ನು 5 ನಿಮಿಷಗಳ ಕಾಲ ಮ್ಯೂಟ್ ಮಾಡಲಾಗಿದೆ."
         )
     except Exception:
-        logging.exception("Could not send group warning")
+        logging.exception("Group moderation handler failed")
 
 
 # ---------------- GROUP SEARCH ----------------
