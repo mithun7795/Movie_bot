@@ -128,7 +128,7 @@ AUTO_DELETE_TIMERS = set()
 AUTO_DELETE_LOCK = threading.Lock()
 
 
-def delete_message_later(chat_id, message_id, notify_chat_id=None):
+def delete_message_later(chat_id, message_id, notify_chat_id=None, delay_seconds=None):
     timer = None
 
     def delete_message():
@@ -160,7 +160,7 @@ def delete_message_later(chat_id, message_id, notify_chat_id=None):
             with AUTO_DELETE_LOCK:
                 AUTO_DELETE_TIMERS.discard(timer)
 
-    timer = threading.Timer(DELETE_AFTER_SECONDS, delete_message)
+    timer = threading.Timer(DELETE_AFTER_SECONDS if delay_seconds is None else delay_seconds, delete_message)
     timer.daemon = True
 
     with AUTO_DELETE_LOCK:
@@ -1125,7 +1125,7 @@ def moderate_group_links_and_forwards(message):
         except Exception:
             logging.exception("Failed to delete group link/forward message")
 
-        bot.send_message(
+        warning = bot.send_message(
             message.chat.id,
             "⚠️ WARNING!\n\n"
             "Links and forwarded messages are not allowed in this group.\n"
@@ -1133,6 +1133,11 @@ def moderate_group_links_and_forwards(message):
             "⚠️ ಎಚ್ಚರಿಕೆ!\n\n"
             "ಈ ಗ್ರೂಪ್‌ನಲ್ಲಿ ಲಿಂಕ್‌ಗಳು ಮತ್ತು ಫಾರ್ವರ್ಡ್ ಮೆಸೇಜ್‌ಗಳಿಗೆ ಅನುಮತಿ ಇಲ್ಲ.\n"
             "ನಿಮ್ಮ ಮೆಸೇಜ್ ಡಿಲೀಟ್ ಮಾಡಲಾಗಿದೆ ಮತ್ತು ನಿಮ್ಮನ್ನು 5 ನಿಮಿಷಗಳ ಕಾಲ ಮ್ಯೂಟ್ ಮಾಡಲಾಗಿದೆ."
+        )
+        delete_message_later(
+            warning.chat.id,
+            warning.message_id,
+            delay_seconds=3600,
         )
     except Exception:
         logging.exception("Group moderation handler failed")
