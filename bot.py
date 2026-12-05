@@ -1070,15 +1070,11 @@ def receive_channel_movie(message):
 GROUP_WARNING_TEXT = (
     "⚠️ WARNING!\n\n"
     "Links and forwarded messages are not allowed in this group.\n\n"
-    "Your message has been automatically deleted.\n\n"
-    "Please follow the group rules. Repeated violations may result in a ban.\n\n"
     "━━━━━━━━━━━━━━━━━━\n\n"
     "⚠️ ಎಚ್ಚರಿಕೆ!\n\n"
     "ಈ ಗ್ರೂಪ್‌ನಲ್ಲಿ ಲಿಂಕ್‌ಗಳು ಮತ್ತು ಫಾರ್ವರ್ಡ್ ಮೆಸೇಜ್‌ಗಳನ್ನು ಹಾಕಲು ಅನುಮತಿ ಇಲ್ಲ.\n\n"
-    "ನಿಮ್ಮ ಮೆಸೇಜ್ ಅನ್ನು ಆಟೋಮೆಟಿಕ್ ಆಗಿ ಡಿಲೀಟ್ ಮಾಡಲಾಗಿದೆ.\n\n"
-    "ದಯವಿಟ್ಟು ಗ್ರೂಪ್ ನಿಯಮಗಳನ್ನು ಪಾಲಿಸಿ. ಪದೇ ಪದೇ ನಿಯಮ ಉಲ್ಲಂಘಿಸಿದರೆ ಗ್ರೂಪ್‌ನಿಂದ ತೆಗೆದುಹಾಕಲಾಗುತ್ತದೆ."
-)
 
+      )  
 
 def is_group_link_or_forward(message):
     # Telegram marks forwarded messages with forward_origin (new API) or
