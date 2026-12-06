@@ -1481,18 +1481,20 @@ def start_command(message):
 
 @bot.chat_join_request_handler(func=lambda join_request: True)
 def handle_chat_join_request(join_request):
-    """Send the selected movie as soon as the user submits a join request.
-
-    This handler never approves the request. Channel approval remains manual.
-    """
+    """Deliver the pending movie immediately on a join request; never approve it."""
     try:
+        user_id = join_request.from_user.id
         invite = getattr(join_request, "invite_link", None)
         invite_url = getattr(invite, "invite_link", None) if invite else None
-        if invite_url != JOIN_REQUEST_LINK:
-            logging.info("Join request ignored: invite link did not match")
-            return
+        logging.info(
+            "JOIN REQUEST RECEIVED: user_id=%s invite_link=%s",
+            user_id,
+            invite_url or "not-provided",
+        )
 
-        user_id = join_request.from_user.id
+        # The pending movie is tied to the user who opened the bot deep-link.
+        # Do not reject the request just because Telegram omits or normalizes
+        # the invite_link field in its update.
         with PENDING_MOVIES_LOCK:
             pending = PENDING_MOVIES.get(user_id)
             if pending and time.time() - pending.get("created_at", 0) > PENDING_MOVIE_TTL:
@@ -1502,18 +1504,22 @@ def handle_chat_join_request(join_request):
                 PENDING_MOVIES.pop(user_id, None)
 
         if not pending:
-            logging.warning("Join request has no pending movie: user_id=%s", user_id)
+            logging.warning(
+                "JOIN REQUEST HAS NO PENDING MOVIE: user_id=%s. "
+                "User must open the selected movie link in the bot first.",
+                user_id,
+            )
             return
 
         logging.info(
-            "Join request received; sending movie: user_id=%s movie_key=%s",
+            "DELIVERING PENDING MOVIE: user_id=%s movie_key=%s",
             user_id,
             pending["movie_key"],
         )
         send_movie(user_id, pending["movie_key"])
 
     except Exception:
-        logging.exception("Join request movie delivery failed")
+        logging.exception("JOIN REQUEST MOVIE DELIVERY FAILED")
 
 
 # ---------------- WEBHOOK / RENDER ----------------
