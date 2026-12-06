@@ -1089,7 +1089,8 @@ def receive_channel_movie(message):
 
 # ---------------- GROUP LINK / FORWARD MODERATION ----------------
 
-GROUP_MUTE_SECONDS = 5 * 60
+GROUP_MUTE_SECONDS = 30 * 60
+GROUP_WARNING_DELETE_SECONDS = 10
 
 
 def is_group_link_or_forward(message):
@@ -1139,29 +1140,41 @@ def moderate_group_links_and_forwards(message):
                         can_add_web_page_previews=False,
                     )
             except Exception:
-                logging.exception("Failed to mute group user for 5 minutes")
+                logging.exception("Failed to mute group user for 30 minutes")
 
         try:
             bot.delete_message(message.chat.id, message.message_id)
         except Exception:
             logging.exception("Failed to delete group link/forward message")
 
+        keyboard = InlineKeyboardMarkup(row_width=1)
+        keyboard.add(
+            InlineKeyboardButton(
+                text="⚠️ WARNING",
+                callback_data="group_warning_ack",
+            )
+        )
+
         warning = bot.send_message(
             message.chat.id,
-            "⚠️ WARNING!\n\n"
-            "Links and forwarded messages are not allowed in this group.\n"
-            "Your message was deleted and you are muted for 5 minutes.\n\n"
-            "⚠️ ಎಚ್ಚರಿಕೆ!\n\n"
-            "ಈ ಗ್ರೂಪ್‌ನಲ್ಲಿ ಲಿಂಕ್‌ಗಳು ಮತ್ತು ಫಾರ್ವರ್ಡ್ ಮೆಸೇಜ್‌ಗಳಿಗೆ ಅನುಮತಿ ಇಲ್ಲ.\n"
-            "ನಿಮ್ಮ ಮೆಸೇಜ್ ಡಿಲೀಟ್ ಮಾಡಲಾಗಿದೆ ಮತ್ತು ನಿಮ್ಮನ್ನು 5 ನಿಮಿಷಗಳ ಕಾಲ ಮ್ಯೂಟ್ ಮಾಡಲಾಗಿದೆ."
+            f"⚠️ WARNING!\n\n{get_user_mention(message)}",
+            reply_markup=keyboard,
+            parse_mode="HTML",
         )
         delete_message_later(
             warning.chat.id,
             warning.message_id,
-            delay_seconds=3600,
+            delay_seconds=GROUP_WARNING_DELETE_SECONDS,
         )
     except Exception:
         logging.exception("Group moderation handler failed")
+
+
+@bot.callback_query_handler(
+    func=lambda call: call.data == "group_warning_ack"
+)
+def group_warning_ack_callback(call):
+    bot.answer_callback_query(call.id, "⚠️ WARNING!")
 
 
 # ---------------- GROUP SEARCH ----------------
