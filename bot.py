@@ -458,16 +458,18 @@ def parse_search_query(query):
 # ---------------- EXACT MOVIE MATCH ----------------
 
 def get_search_match_level(query_name, stored_title):
-    query_name = canonical_search_text(query_name)
-
-    if not query_name:
-        return 0
-
-    query_aliases = _all_search_aliases(query_name)
+    query_aliases = _all_search_aliases(
+        canonical_search_text(query_name)
+    )
     stored_aliases = get_title_aliases(stored_title)
+
+    if not query_aliases or not stored_aliases:
+        return 0
 
     if query_aliases.intersection(stored_aliases):
         return 2
+
+    return 0
 
     return 0
 
