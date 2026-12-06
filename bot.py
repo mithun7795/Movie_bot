@@ -181,18 +181,26 @@ def delete_message_later(chat_id, message_id, notify_chat_id=None, delay_seconds
     timer.start()
 
 
-def send_auto_delete_message(chat_id, text, **kwargs):
-    sent = bot.send_message(chat_id, text, **kwargs)
-    delete_message_later(sent.chat.id, sent.message_id)
-    return sent
-
-
-def send_group_message(chat_id, text, **kwargs):
+def send_auto_delete_message(chat_id, text, delete_after_seconds=None, **kwargs):
     sent = bot.send_message(chat_id, text, **kwargs)
     delete_message_later(
         sent.chat.id,
         sent.message_id,
-        delay_seconds=GROUP_BUTTON_DELETE_SECONDS,
+        delay_seconds=delete_after_seconds,
+    )
+    return sent
+
+
+def send_group_message(chat_id, text, delete_after_seconds=None, **kwargs):
+    sent = bot.send_message(chat_id, text, **kwargs)
+    delete_message_later(
+        sent.chat.id,
+        sent.message_id,
+        delay_seconds=(
+            GROUP_BUTTON_DELETE_SECONDS
+            if delete_after_seconds is None
+            else delete_after_seconds
+        ),
     )
     return sent
 
@@ -216,12 +224,13 @@ def get_user_mention(message):
     return "ಸ್ನೇಹಿತ"
 
 
-def send_group_reply(message, text, **kwargs):
+def send_group_reply(message, text, delete_after_seconds=None, **kwargs):
     full_text = f"{get_user_mention(message)}, {text}"
 
     return send_group_message(
         message.chat.id,
         full_text,
+        delete_after_seconds=delete_after_seconds,
         reply_to_message_id=message.message_id,
         parse_mode="HTML",
         **kwargs
@@ -822,14 +831,31 @@ def send_search_results(chat_id, message, query, group=False):
             "PLEASE CHECK THE MOVIE NAME\n\n"
             "Make sure the movie name is spelled correctly.\n\n"
             "IF THE NAME IS CORRECT, PLEASE WAIT...\n\n"
-            "✅ MOVIE DATABASE UPDATED\n\n"
-            "Please try searching again."
+            "✅ MOVIE LIST UPDATED"
+        )
+
+        retry_keyboard = InlineKeyboardMarkup(row_width=1)
+        retry_keyboard.add(
+            InlineKeyboardButton(
+                text="👇 PLEASE TRY SEARCHING AGAIN.",
+                callback_data="retry_movie_search",
+            )
         )
 
         if group:
-            send_group_reply(message, text)
+            send_group_reply(
+                message,
+                text,
+                delete_after_seconds=600,
+                reply_markup=retry_keyboard,
+            )
         else:
-            send_auto_delete_message(chat_id, text)
+            send_auto_delete_message(
+                chat_id,
+                text,
+                delete_after_seconds=600,
+                reply_markup=retry_keyboard,
+            )
 
         return
 
@@ -867,6 +893,19 @@ def send_search_results(chat_id, message, query, group=False):
             reply_markup=keyboard,
             disable_web_page_preview=True,
         )
+
+
+# ---------------- RETRY MOVIE SEARCH BUTTON ----------------
+
+@bot.callback_query_handler(
+    func=lambda call: call.data == "retry_movie_search"
+)
+def retry_movie_search_callback(call):
+    bot.answer_callback_query(
+        call.id,
+        "Please send the movie name again.",
+        show_alert=True,
+    )
 
 
 # ---------------- NEXT / PREVIOUS BUTTON HANDLER ----------------
