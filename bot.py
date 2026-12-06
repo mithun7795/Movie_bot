@@ -1,4 +1,3 @@
-
 import os
 import re
 import secrets
@@ -1094,10 +1093,18 @@ GROUP_WARNING_DELETE_SECONDS = 10
 
 
 def is_group_link_or_forward(message):
-    """Return True for forwarded messages or messages containing links."""
+    """Return True for links, forwards, phone numbers, locations, or contacts."""
     if any(
         getattr(message, field, None)
         for field in ("forward_origin", "forward_from", "forward_from_chat", "forward_sender_name")
+    ):
+        return True
+
+    # Telegram location/live-location, venue, and shared-contact messages.
+    if (
+        getattr(message, "location", None)
+        or getattr(message, "venue", None)
+        or getattr(message, "contact", None)
     ):
         return True
 
@@ -1107,19 +1114,27 @@ def is_group_link_or_forward(message):
     if re.search(r"(?i)(https?://|www\.|t\.me/|telegram\.me/|\b[a-z0-9-]+\.(?:com|net|org|in|io|co|me|xyz|app|site|info)\b)", text_value):
         return True
 
+    # Detect phone-like strings with 10-15 digits, including country codes.
+    for candidate in re.findall(r"(?<!\w)\+?\d[\d\s().-]{7,}\d(?!\w)", text_value):
+        digit_count = len(re.sub(r"\D", "", candidate))
+        if 10 <= digit_count <= 15:
+            return True
+
     for field in ("entities", "caption_entities"):
         for entity in (getattr(message, field, None) or []):
             if getattr(entity, "type", "") in ("url", "text_link"):
                 return True
     return False
 
-
 @bot.message_handler(
     func=lambda message: (
         message.chat.type in ["group", "supergroup"]
         and is_group_link_or_forward(message)
     ),
-    content_types=["text", "photo", "video", "document", "audio", "animation", "voice", "video_note", "sticker"]
+    content_types=[
+        "text", "photo", "video", "document", "audio", "animation",
+        "voice", "video_note", "sticker", "location", "venue", "contact",
+    ]
 )
 def moderate_group_links_and_forwards(message):
     try:
