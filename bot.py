@@ -1108,17 +1108,28 @@ def is_group_link_or_forward(message):
     ):
         return True
 
+    # A shared/exported contact list is commonly sent as a VCF document.
+    document = getattr(message, "document", None)
+    if document:
+        document_name = (getattr(document, "file_name", None) or "").lower()
+        document_mime = (getattr(document, "mime_type", None) or "").lower()
+        if document_name.endswith((".vcf", ".vcard")) or document_mime in (
+            "text/vcard", "text/x-vcard", "application/vcard",
+            "application/x-vcard",
+        ):
+            return True
+
     text_value = (getattr(message, "text", None) or "") + "\n" + (
         getattr(message, "caption", None) or ""
     )
     if re.search(r"(?i)(https?://|www\.|t\.me/|telegram\.me/|\b[a-z0-9-]+\.(?:com|net|org|in|io|co|me|xyz|app|site|info)\b)", text_value):
         return True
 
-    # Detect phone-like strings with 10-15 digits, including country codes.
-    for candidate in re.findall(r"(?<!\w)\+?\d[\d\s().-]{7,}\d(?!\w)", text_value):
-        digit_count = len(re.sub(r"\D", "", candidate))
-        if 10 <= digit_count <= 15:
-            return True
+    # Detect phone numbers regardless of spaces, country code, brackets,
+    # hyphens, commas, or line breaks. This also catches pasted contact lists.
+    digits_only = re.sub(r"\D", "", text_value)
+    if len(digits_only) >= 10:
+        return True
 
     for field in ("entities", "caption_entities"):
         for entity in (getattr(message, field, None) or []):
