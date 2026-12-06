@@ -92,6 +92,13 @@ HTTP.headers.update({"User-Agent": "MovieBot/1.0"})
 
 MOVIES_PER_PAGE = 7
 
+# This invite link must have Telegram's "Approve new members" / join-request
+# option enabled. The bot must be an administrator in that channel.
+JOIN_REQUEST_URL = "https://t.me/+uuPvIgLRr042MDQ1"
+JOIN_REQUEST_PENDING = {}
+JOIN_REQUEST_PENDING_LOCK = threading.Lock()
+JOIN_REQUEST_PENDING_TTL = 30 * 60
+
 SEARCH_CACHE = OrderedDict()
 SEARCH_CACHE_LOCK = threading.Lock()
 MAX_SEARCH_CACHE = 500
@@ -329,17 +336,9 @@ def _kannada_to_roman(text):
 
 
 def _roman_search_variants(text):
-    """Build tolerant full-title keys for common Kannada/English spellings."""
+    """Return only the exact normalized title; do not accept spelling variants."""
     base = canonical_search_text(text)
-    if not base:
-        return set()
-    variants = {base}
-    simple = re.sub(r"(.)\1+", r"\1", base)
-    variants.add(simple)
-    variants.add(simple + "a")
-    if simple.endswith("a"):
-        variants.add(simple[:-1])
-    return {v for v in variants if v}
+    return {base} if base else set()
 
 
 def _all_search_aliases(text):
@@ -1400,7 +1399,7 @@ def send_movie(chat_id, movie_key):
                 logging.exception("Temporary movie file cleanup failed")
 
 
-# ---------------- START COMMAND ----------------
+# ---------------- START / JOIN REQUEST FLOW ----------------
 
 @bot.message_handler(commands=["start"])
 def start_command(message):
@@ -1415,9 +1414,26 @@ def start_command(message):
         payload = parts[1].strip()
 
         if payload.startswith("m_"):
-            send_movie(
+            movie_key = payload[2:]
+            movie = get_movie(movie_key)
+            if not movie:
+                bot.send_message(
+                    message.chat.id,
+                    "❌ Movie ಸಿಗಲಿಲ್ಲ. ಮತ್ತೆ Groupನಲ್ಲಿ ಹುಡುಕಿ.",
+                )
+                return
+
+            keyboard = InlineKeyboardMarkup()
+            keyboard.add(
+                InlineKeyboardButton(
+                    "▶ Continue",
+                    callback_data=f"continue:{movie_key}",
+                )
+            )
+            bot.send_message(
                 message.chat.id,
-                payload[2:],
+                "🎬 ನಿಮ್ಮ Movie ಸಿದ್ಧವಾಗಿದೆ. ಮುಂದುವರಿಯಲು ಕೆಳಗಿನ ಬಟನ್ ಒತ್ತಿ.",
+                reply_markup=keyboard,
             )
             return
 
@@ -1427,6 +1443,93 @@ def start_command(message):
         "ಇಲ್ಲಿ Movie ಹೆಸರು ಕಳುಹಿಸಿ.\n"
         "ನಿಮಗೆ Movie ಬಟನ್‌ಗಳು ಬರುತ್ತವೆ. ಬೇಕಾದ Movie ಬಟನ್ ಒತ್ತಿ.",
     )
+
+
+@bot.callback_query_handler(
+    func=lambda call: bool(call.data) and call.data.startswith("continue:")
+)
+def continue_to_join_request(call):
+    try:
+        movie_key = call.data.split(":", 1)[1]
+        movie = get_movie(movie_key)
+        if not movie:
+            bot.answer_callback_query(
+                call.id,
+                "Movie ಸಿಗಲಿಲ್ಲ. ಮತ್ತೆ Groupನಲ್ಲಿ ಹುಡುಕಿ.",
+                show_alert=True,
+            )
+            return
+
+        user_id = call.from_user.id
+        with JOIN_REQUEST_PENDING_LOCK:
+            JOIN_REQUEST_PENDING[user_id] = {
+                "movie_key": movie_key,
+                "created_at": time.time(),
+            }
+
+        keyboard = InlineKeyboardMarkup()
+        keyboard.add(
+            InlineKeyboardButton(
+                "🔐 JOIN REQUEST",
+                url=JOIN_REQUEST_URL,
+                style="success",
+            )
+        )
+        bot.send_message(
+            call.message.chat.id,
+            "ಮುಂದಿನ ಹಂತ: ಕೆಳಗಿನ JOIN REQUEST ಬಟನ್ ಒತ್ತಿ.\n"
+            "ನೀವು Join Request ಕಳುಹಿಸಿದ ತಕ್ಷಣ Movie ಫೈಲ್ ಇದೇ Bot chatಗೆ ಬರುತ್ತದೆ.",
+            reply_markup=keyboard,
+        )
+        bot.answer_callback_query(call.id, "ಮುಂದುವರಿಯಿರಿ")
+
+    except Exception:
+        logging.exception("Continue / join request step failed")
+        try:
+            bot.answer_callback_query(
+                call.id,
+                "ದಯವಿಟ್ಟು ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.",
+                show_alert=True,
+            )
+        except Exception:
+            pass
+
+
+@bot.chat_join_request_handler()
+def handle_movie_join_request(join_request):
+    try:
+        user_id = join_request.from_user.id
+        invite = getattr(join_request, "invite_link", None)
+        used_invite_url = getattr(invite, "invite_link", None) if invite else None
+
+        # Only deliver for a request made through the configured invite link.
+        if used_invite_url != JOIN_REQUEST_URL:
+            logging.info(
+                "Ignoring join request from user=%s using another invite link",
+                user_id,
+            )
+            return
+
+        with JOIN_REQUEST_PENDING_LOCK:
+            pending = JOIN_REQUEST_PENDING.get(user_id)
+            if pending:
+                age = time.time() - pending.get("created_at", 0)
+                if age > JOIN_REQUEST_PENDING_TTL:
+                    JOIN_REQUEST_PENDING.pop(user_id, None)
+                    pending = None
+                else:
+                    JOIN_REQUEST_PENDING.pop(user_id, None)
+
+        if not pending:
+            logging.info("No active movie request for join-request user=%s", user_id)
+            return
+
+        # Telegram join-request event means the user has submitted the request.
+        # The request is not auto-approved; the file is sent immediately.
+        send_movie(user_id, pending["movie_key"])
+
+    except Exception:
+        logging.exception("Movie join-request handler failed")
 
 
 # ---------------- WEBHOOK / RENDER ----------------
@@ -1484,6 +1587,7 @@ if RENDER_URL:
                 "message",
                 "channel_post",
                 "callback_query",
+                "chat_join_request",
             ],
         )
 
