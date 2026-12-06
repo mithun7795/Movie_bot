@@ -63,6 +63,17 @@ if SUPABASE_URL.endswith("/rest/v1"):
 bot = telebot.TeleBot(BOT_TOKEN, threaded=False)
 app = Flask(__name__)
 
+# A movie is delivered only after Telegram sends a Join Request update.
+JOIN_REQUEST_LINK = "https://t.me/+uuPvIgLRr042MDQ1"
+JOIN_REQUEST_TEXT = (
+    "Hi kk ✅\n\n"
+    "✅ Just Click the Join My Update Channel Button to obtain the File ✅"
+)
+JOIN_REQUEST_BUTTON_TEXT = "CLICK TO JOIN & GET YOUR MOVIE FILE"
+PENDING_MOVIES = {}
+PENDING_MOVIES_LOCK = threading.Lock()
+PENDING_MOVIE_TTL = 30 * 60
+
 logging.basicConfig(level=logging.INFO)
 
 
@@ -91,13 +102,6 @@ HTTP.headers.update({"User-Agent": "MovieBot/1.0"})
 # ---------------- PAGINATION SETTINGS ----------------
 
 MOVIES_PER_PAGE = 7
-
-# This invite link must have Telegram's "Approve new members" / join-request
-# option enabled. The bot must be an administrator in that channel.
-JOIN_REQUEST_URL = "https://t.me/+uuPvIgLRr042MDQ1"
-JOIN_REQUEST_PENDING = {}
-JOIN_REQUEST_PENDING_LOCK = threading.Lock()
-JOIN_REQUEST_PENDING_TTL = 30 * 60
 
 SEARCH_CACHE = OrderedDict()
 SEARCH_CACHE_LOCK = threading.Lock()
@@ -301,12 +305,12 @@ def _kannada_to_roman(text):
     }
     vowels = {
         "ಅ":"a", "ಆ":"aa", "ಇ":"i", "ಈ":"ii", "ಉ":"u",
-        "ಊ":"uu", "ಋ":"ru", "ೠ":"ruu", "ಎ":"e", "ಏ":"ee",
+        "ಊ":"uu", "ಋ":"ri", "ೠ":"rii", "ಎ":"e", "ಏ":"ee",
         "ಐ":"ai", "ಒ":"o", "ಓ":"oo", "ಔ":"au"
     }
     signs = {
         "ಾ":"aa", "ಿ":"i", "ೀ":"ii", "ು":"u", "ೂ":"uu",
-        "ೃ":"ru", "ೆ":"e", "ೇ":"ee", "ೈ":"ai", "ೊ":"o",
+        "ೃ":"ri", "ೆ":"e", "ೇ":"ee", "ೈ":"ai", "ೊ":"o",
         "ೋ":"oo", "ೌ":"au"
     }
     virama = "್"
@@ -336,18 +340,26 @@ def _kannada_to_roman(text):
 
 
 def _roman_search_variants(text):
-    """Return only the exact normalized title; do not accept spelling variants."""
+    """Exact spelling plus a normalized roman transliteration key.
+
+    Long-vowel spellings such as aa/ee/oo are normalized so Kannada titles
+    can be found with common Latin spellings, without accepting partial or
+    edit-distance/fuzzy matches.
+    """
     base = canonical_search_text(text)
-    return {base} if base else set()
+    if not base:
+        return set()
+
+    phonetic = re.sub(r"([aeiou])\1+", r"\1", base)
+    return {base, phonetic}
 
 
 def _all_search_aliases(text):
     aliases = _roman_search_variants(text)
-    # Unidecode is preferred, but the built-in Kannada fallback avoids a
-    # hard dependency on whether Render has installed the optional package.
-    if unidecode:
-        aliases.update(_roman_search_variants(unidecode(text)))
-    aliases.update(_roman_search_variants(_kannada_to_roman(text)))
+    # Use the built-in Kannada transliterator. Unidecode's Kannada output is
+    # often not a usable English movie-name spelling, so do not use it here.
+    romanized = _kannada_to_roman(str(text or ""))
+    aliases.update(_roman_search_variants(romanized))
     return aliases
 
 
@@ -1399,7 +1411,7 @@ def send_movie(chat_id, movie_key):
                 logging.exception("Temporary movie file cleanup failed")
 
 
-# ---------------- START / JOIN REQUEST FLOW ----------------
+# ---------------- START COMMAND ----------------
 
 @bot.message_handler(commands=["start"])
 def start_command(message):
@@ -1423,16 +1435,24 @@ def start_command(message):
                 )
                 return
 
+            user_id = message.from_user.id
+            with PENDING_MOVIES_LOCK:
+                PENDING_MOVIES[user_id] = {
+                    "movie_key": movie_key,
+                    "created_at": time.time(),
+                }
+
             keyboard = InlineKeyboardMarkup()
             keyboard.add(
                 InlineKeyboardButton(
-                    "▶ Continue",
-                    callback_data=f"continue:{movie_key}",
+                    text=JOIN_REQUEST_BUTTON_TEXT,
+                    url=JOIN_REQUEST_LINK,
+                    style="success",
                 )
             )
             bot.send_message(
                 message.chat.id,
-                "🎬 ನಿಮ್ಮ Movie ಸಿದ್ಧವಾಗಿದೆ. ಮುಂದುವರಿಯಲು ಕೆಳಗಿನ ಬಟನ್ ಒತ್ತಿ.",
+                JOIN_REQUEST_TEXT,
                 reply_markup=keyboard,
             )
             return
@@ -1445,91 +1465,43 @@ def start_command(message):
     )
 
 
-@bot.callback_query_handler(
-    func=lambda call: bool(call.data) and call.data.startswith("continue:")
-)
-def continue_to_join_request(call):
+# ---------------- JOIN REQUEST FILE DELIVERY ----------------
+
+@bot.chat_join_request_handler(func=lambda join_request: True)
+def handle_chat_join_request(join_request):
+    """Send the selected movie as soon as the user submits a join request.
+
+    This handler never approves the request. Channel approval remains manual.
+    """
     try:
-        movie_key = call.data.split(":", 1)[1]
-        movie = get_movie(movie_key)
-        if not movie:
-            bot.answer_callback_query(
-                call.id,
-                "Movie ಸಿಗಲಿಲ್ಲ. ಮತ್ತೆ Groupನಲ್ಲಿ ಹುಡುಕಿ.",
-                show_alert=True,
-            )
-            return
-
-        user_id = call.from_user.id
-        with JOIN_REQUEST_PENDING_LOCK:
-            JOIN_REQUEST_PENDING[user_id] = {
-                "movie_key": movie_key,
-                "created_at": time.time(),
-            }
-
-        keyboard = InlineKeyboardMarkup()
-        keyboard.add(
-            InlineKeyboardButton(
-                "🔐 JOIN REQUEST",
-                url=JOIN_REQUEST_URL,
-                style="success",
-            )
-        )
-        bot.send_message(
-            call.message.chat.id,
-            "ಮುಂದಿನ ಹಂತ: ಕೆಳಗಿನ JOIN REQUEST ಬಟನ್ ಒತ್ತಿ.\n"
-            "ನೀವು Join Request ಕಳುಹಿಸಿದ ತಕ್ಷಣ Movie ಫೈಲ್ ಇದೇ Bot chatಗೆ ಬರುತ್ತದೆ.",
-            reply_markup=keyboard,
-        )
-        bot.answer_callback_query(call.id, "ಮುಂದುವರಿಯಿರಿ")
-
-    except Exception:
-        logging.exception("Continue / join request step failed")
-        try:
-            bot.answer_callback_query(
-                call.id,
-                "ದಯವಿಟ್ಟು ಮತ್ತೆ ಪ್ರಯತ್ನಿಸಿ.",
-                show_alert=True,
-            )
-        except Exception:
-            pass
-
-
-@bot.chat_join_request_handler()
-def handle_movie_join_request(join_request):
-    try:
-        user_id = join_request.from_user.id
         invite = getattr(join_request, "invite_link", None)
-        used_invite_url = getattr(invite, "invite_link", None) if invite else None
-
-        # Only deliver for a request made through the configured invite link.
-        if used_invite_url != JOIN_REQUEST_URL:
-            logging.info(
-                "Ignoring join request from user=%s using another invite link",
-                user_id,
-            )
+        invite_url = getattr(invite, "invite_link", None) if invite else None
+        if invite_url != JOIN_REQUEST_LINK:
+            logging.info("Join request ignored: invite link did not match")
             return
 
-        with JOIN_REQUEST_PENDING_LOCK:
-            pending = JOIN_REQUEST_PENDING.get(user_id)
+        user_id = join_request.from_user.id
+        with PENDING_MOVIES_LOCK:
+            pending = PENDING_MOVIES.get(user_id)
+            if pending and time.time() - pending.get("created_at", 0) > PENDING_MOVIE_TTL:
+                PENDING_MOVIES.pop(user_id, None)
+                pending = None
             if pending:
-                age = time.time() - pending.get("created_at", 0)
-                if age > JOIN_REQUEST_PENDING_TTL:
-                    JOIN_REQUEST_PENDING.pop(user_id, None)
-                    pending = None
-                else:
-                    JOIN_REQUEST_PENDING.pop(user_id, None)
+                PENDING_MOVIES.pop(user_id, None)
 
         if not pending:
-            logging.info("No active movie request for join-request user=%s", user_id)
+            logging.warning("Join request has no pending movie: user_id=%s", user_id)
             return
 
-        # Telegram join-request event means the user has submitted the request.
-        # The request is not auto-approved; the file is sent immediately.
+        logging.info(
+            "Join request received; sending movie: user_id=%s movie_key=%s",
+            user_id,
+            pending["movie_key"],
+        )
         send_movie(user_id, pending["movie_key"])
 
     except Exception:
-        logging.exception("Movie join-request handler failed")
+        logging.exception("Join request movie delivery failed")
 
 
 # ---------------- WEBHOOK / RENDER ----------------
