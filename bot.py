@@ -837,7 +837,7 @@ def send_search_results(chat_id, message, query, group=False):
         retry_keyboard = InlineKeyboardMarkup(row_width=1)
         retry_keyboard.add(
             InlineKeyboardButton(
-                text="👇 PLEASE TRY SEARCHING AGAIN.",
+                text="PLEASE TRY SEARCHING AGAIN.",
                 callback_data="retry_movie_search",
             )
         )
