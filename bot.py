@@ -133,7 +133,9 @@ def get_search_cache(token):
 
 # ---------------- AUTO DELETE ----------------
 
-DELETE_AFTER_SECONDS = 120
+BOT_BUTTON_DELETE_SECONDS = 120  # Bot messages with buttons: 2 minutes
+MOVIE_FILE_DELETE_SECONDS = 300  # Delivered movie files: 5 minutes
+GROUP_BUTTON_DELETE_SECONDS = 300  # Group search-result buttons: 5 minutes
 
 AUTO_DELETE_TIMERS = set()
 AUTO_DELETE_LOCK = threading.Lock()
@@ -155,7 +157,7 @@ def delete_message_later(chat_id, message_id, notify_chat_id=None, delay_seconds
             if notify_chat_id:
                 bot.send_message(
                     notify_chat_id,
-                    "⏳ ಈ ಫೈಲ್ 5 ನಿಮಿಷ ಮುಗಿದ ಕಾರಣ ಡಿಲೀಟ್ ಆಗಿದೆ.\n\n"
+                    "⏳ ಈ ಫೈಲ್ 5 ನಿಮಿಷದ ನಂತರ ಡಿಲೀಟ್ ಆಗಿದೆ.\n\n"
                     "ಮತ್ತೆ ಬೇಕಾದರೆ Groupನಲ್ಲಿ Movie ಹೆಸರು ಹುಡುಕಿ.\n\n"
                     "⏳ This file has been automatically deleted after 5 minutes."
                 )
@@ -171,7 +173,7 @@ def delete_message_later(chat_id, message_id, notify_chat_id=None, delay_seconds
             with AUTO_DELETE_LOCK:
                 AUTO_DELETE_TIMERS.discard(timer)
 
-    timer = threading.Timer(DELETE_AFTER_SECONDS if delay_seconds is None else delay_seconds, delete_message)
+    timer = threading.Timer(BOT_BUTTON_DELETE_SECONDS if delay_seconds is None else delay_seconds, delete_message)
     timer.daemon = True
 
     with AUTO_DELETE_LOCK:
@@ -187,7 +189,13 @@ def send_auto_delete_message(chat_id, text, **kwargs):
 
 
 def send_group_message(chat_id, text, **kwargs):
-    return send_auto_delete_message(chat_id, text, **kwargs)
+    sent = bot.send_message(chat_id, text, **kwargs)
+    delete_message_later(
+        sent.chat.id,
+        sent.message_id,
+        delay_seconds=GROUP_BUTTON_DELETE_SECONDS,
+    )
+    return sent
 
 
 # ---------------- GROUP USER MENTION ----------------
@@ -1272,10 +1280,10 @@ def send_movie(chat_id, movie_key):
         f"🎬 {title[:180]}\n"
         f"🤖 {BOT_BRAND}\n\n"
         "📢 ಫಾರ್ವರ್ಡ್ ಮಾಡಿ, ಬೇಗ ಡೌನ್‌ಲೋಡ್ ಮಾಡಿಕೊಳ್ಳಿ!\n"
-        "⏳ ಬೋಟ್‌ನಲ್ಲಿ ಕೇವಲ 1 ನಿಮಿಷ ಮಾತ್ರ ಇರುತ್ತದೆ. "
+        "⏳ ಬೋಟ್‌ನಲ್ಲಿ ಕೇವಲ 5 ನಿಮಿಷ ಮಾತ್ರ ಇರುತ್ತದೆ. "
         "ನಂತರ ಆಟೋಮೆಟಿಕ್ ಡಿಲೀಟ್ ಆಗುತ್ತದೆ.\n\n"
         "📢 Forward it and download quickly!\n"
-        "⏳ Available in the bot for only 1 minute. "
+        "⏳ Available in the bot for only 5 minutes. "
         "After that, it will be automatically deleted."
     )
 
@@ -1370,6 +1378,7 @@ def send_movie(chat_id, movie_key):
             sent.chat.id,
             sent.message_id,
             notify_chat_id=chat_id,
+            delay_seconds=MOVIE_FILE_DELETE_SECONDS,
         )
 
     except Exception as error:
@@ -1395,7 +1404,10 @@ def send_movie(chat_id, movie_key):
                     chat_id, file_id, caption=file_caption[:1024], reply_markup=keyboard
                 )
             delete_message_later(
-                sent.chat.id, sent.message_id, notify_chat_id=chat_id
+                sent.chat.id,
+                sent.message_id,
+                notify_chat_id=chat_id,
+                delay_seconds=MOVIE_FILE_DELETE_SECONDS,
             )
         except Exception:
             logging.exception("Original file fallback sending failed")
@@ -1450,7 +1462,7 @@ def start_command(message):
                     style="success",
                 )
             )
-            bot.send_message(
+            send_auto_delete_message(
                 message.chat.id,
                 JOIN_REQUEST_TEXT,
                 reply_markup=keyboard,
