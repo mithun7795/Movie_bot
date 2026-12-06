@@ -818,10 +818,12 @@ def send_search_results(chat_id, message, query, group=False):
 
     if not movies:
         text = (
-            "🎬 This movie is currently unavailable. "
-            "I will update you if I find it. Please wait.\n\n"
-            "🎬 ಈ ಮೂವಿ ಸದ್ಯಕ್ಕೆ ಲಭ್ಯವಿಲ್ಲ. "
-            "ಸಿಕ್ಕಿದರೆ ಅಪ್‌ಡೇಟ್ ಮಾಡುತ್ತೇನೆ. ದಯವಿಟ್ಟು ಕಾಯಿರಿ."
+            "🔍 MOVIE NAME CHECK\n\n"
+            "PLEASE CHECK THE MOVIE NAME\n\n"
+            "Make sure the movie name is spelled correctly.\n\n"
+            "IF THE NAME IS CORRECT, PLEASE WAIT...\n\n"
+            "✅ MOVIE DATABASE UPDATED\n\n"
+            "Please try searching again."
         )
 
         if group:
