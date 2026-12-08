@@ -780,8 +780,9 @@ def make_movie_keyboard(movies, cache_token, page):
             logging.error("Invalid Telegram start payload for movie_key=%s", movie_key)
             continue
 
+        # Open the Telegram bot directly; do not redirect through AroLinks.
         destination_url = f"https://t.me/{BOT_USERNAME}?start={start_payload}"
-        url = make_arolinks_url(destination_url)
+        url = destination_url
 
         keyboard.add(
             InlineKeyboardButton(
